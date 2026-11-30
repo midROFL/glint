@@ -1,0 +1,2280 @@
+use crate::feed::*;
+use crate::links::{self, Ask, Do, Info, Page};
+use crate::media::{self, Media};
+use crate::pins::{self, Pin};
+use crate::render::*;
+use crate::settings::{
+    self, max_sliders, max_toggles, Cmd, AUTOSTART, BLUETOOTH, GAME, SCALE, TICK, VOLUME, WIFI,
+};
+use crate::tray::{self, TrayIcon};
+use crate::{anim, apps, blit, capture, color, menu, sound, taskbar, zoom};
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::time::{Duration, Instant};
+use windows::core::*;
+use windows::Win32::Foundation::*;
+use windows::Win32::Globalization::*;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::Com::*;
+use windows::Win32::System::Power::SetSuspendState;
+use windows::Win32::System::Shutdown::LockWorkStation;
+use windows::Win32::UI::HiDpi::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+const cls: PCWSTR = w!("GlintDesk");
+const WM_APPBAR: u32 = WM_APP + 21;
+const WM_PANEL_BLUR: u32 = WM_APP + 22;
+const WM_MOUSELEAVE: u32 = 0x02A3;
+const bar_h: f32 = 34.0;
+const top_h: f32 = 26.0;
+
+pub const max_toasts: usize = 3;
+pub const max_rows: usize = 5;
+pub const note_w: f32 = 290.0;
+pub const note_h: f32 = 58.0;
+const gap: f32 = 6.0;
+const head_h: f32 = 32.0;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Hit {
+    Launcher,
+    Win(usize),
+    Quick,
+    Bell,
+    Clock,
+    Toast(usize),
+    Row(usize),
+    Clear,
+    Drop,
+    Ticker,
+    Media,
+    Previous,
+    Play,
+    Next,
+    Seek,
+    Tray(usize),
+    Slider(usize),
+    SliderIcon(usize),
+    Flip(usize),
+    Power(usize),
+    More,
+    Goto(Page),
+    Back,
+    Item(usize),
+}
+
+pub struct BarLayout {
+    pub w: f32,
+    pub h: f32,
+}
+
+impl BarLayout {
+    pub fn cell(&self) -> f32 {
+        self.h + 4.0
+    }
+    // diameter of the pearl: about the bar's height, like a classic start orb
+    pub fn pearl(&self) -> f32 {
+        (self.h + 4.0).min(44.0)
+    }
+
+    pub fn launcher(&self) -> Rc {
+        rc(4.0, 0.0, self.pearl() + 8.0, self.h)
+    }
+
+    pub fn win(&self, i: usize) -> Rc {
+        rc(self.pearl() + 18.0 + self.cell() * i as f32, 0.0, self.cell(), self.h)
+    }
+
+    pub fn max_wins(&self) -> usize {
+        ((self.w - 16.0 - self.win(0).left) / self.cell()).max(0.0) as usize
+    }
+
+    pub fn hit(&self, wins: usize, x: f32, y: f32) -> Option<Hit> {
+        if hit(&self.launcher(), x, y) {
+            return Some(Hit::Launcher);
+        }
+        (0..wins.min(self.max_wins())).find(|&i| hit(&self.win(i), x, y)).map(Hit::Win)
+    }
+}
+
+pub struct TopLayout {
+    pub w: f32,
+    pub h: f32,
+}
+
+impl TopLayout {
+    pub fn clock(&self) -> Rc {
+        rc(0.0, 0.0, 176.0, self.h)
+    }
+
+    pub fn bell(&self) -> Rc {
+        rc(self.w - 42.0, 0.0, 38.0, self.h)
+    }
+
+    pub fn quick(&self) -> Rc {
+        rc(self.bell().left - 28.0, 0.0, 28.0, self.h)
+    }
+
+    pub fn drop(&self) -> Rc {
+        rc(self.quick().left - 28.0, 0.0, 28.0, self.h)
+    }
+
+    pub fn ticker(&self) -> Rc {
+        let w = (self.w * 0.30).min(480.0);
+        rc((self.w - w) / 2.0, 0.0, w, self.h)
+    }
+    // what's playing sits in the same place, a little smaller
+    pub fn media(&self) -> Rc {
+        let w = (self.w * 0.30).min(320.0);
+        rc((self.w - w) / 2.0, 0.0, w, self.h)
+    }
+
+    pub fn hit(&self, ticker: bool, media: bool, x: f32, y: f32) -> Option<Hit> {
+        let parts = [
+            (self.drop(), Hit::Drop),
+            (self.quick(), Hit::Quick),
+            (self.bell(), Hit::Bell),
+            (self.clock(), Hit::Clock),
+        ];
+        if ticker && hit(&self.ticker(), x, y) {
+            return Some(Hit::Ticker);
+        }
+        if media && !ticker && hit(&self.media(), x, y) {
+            return Some(Hit::Media);
+        }
+        parts.iter().find(|(r, _)| hit(r, x, y)).map(|p| p.1)
+    }
+}
+
+// ---- the media card ----
+
+const card_w: f32 = 330.0;
+const card_h: f32 = 112.0;
+
+pub fn card_size() -> (f32, f32) {
+    (card_w + pad * 2.0, card_h + pad * 2.0)
+}
+
+pub fn card_rect() -> Rc {
+    rc(pad, pad, card_w, card_h)
+}
+
+pub fn art_rect() -> Rc {
+    rc(pad + 10.0, pad + 10.0, card_h - 20.0, card_h - 20.0)
+}
+
+pub fn media_button(i: usize) -> Rc {
+    let a = art_rect();
+    let mid = (a.right + 12.0 + pad + card_w - 12.0) / 2.0;
+    let d = if i == 1 { 32.0 } else { 26.0 };
+    rc(mid + (i as f32 - 1.0) * 46.0 - d / 2.0, pad + 62.0 - d / 2.0, d, d)
+}
+
+pub fn seek_rect() -> Rc {
+    let left = art_rect().right + 48.0;
+    rc(left, pad + card_h - 30.0, pad + card_w - 46.0 - left, 20.0)
+}
+
+// ---- the tray box ----
+
+const box_cols: usize = 6;
+const box_step: f32 = 34.0;
+const tip_h: f32 = 24.0;
+
+pub fn box_size(icons: usize) -> (f32, f32) {
+    let rows = icons.div_ceil(box_cols).max(1);
+    (
+        box_step * box_cols as f32 + 12.0 + pad * 2.0,
+        box_step * rows as f32 + 12.0 + tip_h + pad * 2.0,
+    )
+}
+
+pub fn box_cell(i: usize) -> Rc {
+    rc(
+        pad + 6.0 + (i % box_cols) as f32 * box_step,
+        pad + 6.0 + (i / box_cols) as f32 * box_step,
+        box_step,
+        box_step,
+    )
+}
+
+pub fn box_tip(icons: usize) -> Rc {
+    let (w, h) = box_size(icons);
+    rc(pad + 10.0, h - pad - tip_h - 2.0, w - pad * 2.0 - 20.0, tip_h)
+}
+
+// how far the pearl rises above the bar, and the width of the bar's collar around it
+pub const pearl_rise: f32 = 5.0;
+pub const collar: f32 = 4.0;
+// space above the bar in the pearl's window; left edge of that window on the bar
+pub const pearl_head: f32 = pearl_rise + collar + 2.0;
+pub const pearl_x: f32 = 2.0;
+
+// size of the pearl's own window, and the pearl's centre inside it
+pub fn pearl_window(l: &BarLayout) -> ((f32, f32), (f32, f32)) {
+    let d = l.pearl();
+    let w = d + 12.0;
+    ((w, l.h + pearl_head), (w / 2.0, pearl_head - pearl_rise + d / 2.0))
+}
+const set_w: f32 = 296.0;
+pub const powers: [&str; 4] = ["Lock", "Sleep", "Restart", "Shut down"];
+
+pub fn settings_size() -> (f32, f32) {
+    let power = power_rect(0);
+    (set_w + pad * 2.0, power.bottom + 8.0 + pad)
+}
+
+pub fn more_rect() -> Rc {
+    rc(pad + set_w - 88.0, pad + 5.0, 80.0, 22.0)
+}
+
+fn slider_row(i: usize) -> f32 {
+    pad + head_h + i as f32 * 32.0
+}
+
+pub fn slider_icon(i: usize) -> Rc {
+    rc(pad + 8.0, slider_row(i) + 2.0, 28.0, 28.0)
+}
+
+pub fn slider_track(i: usize) -> Rc {
+    rc(pad + 44.0, slider_row(i), set_w - 44.0 - 48.0, 32.0)
+}
+
+pub fn flip_rect(i: usize) -> Rc {
+    let w = (set_w - 16.0 - 6.0) / 2.0;
+    let y = slider_row(max_sliders) + 6.0 + (i / 2) as f32 * 38.0;
+    let wide = if i == AUTOSTART { set_w - 16.0 } else { w };
+    rc(pad + 8.0 + (i % 2) as f32 * (w + 6.0), y, wide, 33.0)
+}
+
+// the part of the Wi-Fi and Bluetooth switches that opens their page
+pub fn chevron_rect(i: usize) -> Rc {
+    let c = flip_rect(i);
+    Rc { left: c.right - 28.0, ..c }
+}
+
+pub const tools: [Page; 2] = [Page::Network, Page::System];
+
+pub fn tool_rect(i: usize) -> Rc {
+    let c = flip_rect(i);
+    rc(c.left, flip_rect(max_toggles - 1).bottom + 10.0, c.right - c.left, 30.0)
+}
+
+pub fn back_rect() -> Rc {
+    rc(pad + 6.0, pad + 5.0, 130.0, 22.0)
+}
+
+pub fn graph_rect() -> Rc {
+    rc(pad + 8.0, pad + head_h + 44.0, set_w - 16.0, 62.0)
+}
+
+fn list_top(page: Page) -> f32 {
+    if page == Page::Network {
+        graph_rect().bottom + 8.0
+    } else {
+        pad + head_h
+    }
+}
+
+fn item_height(page: Page) -> f32 {
+    match page {
+        Page::Network => 23.0,
+        Page::System => 46.0,
+        _ => 36.0,
+    }
+}
+
+pub fn note_rect() -> Rc {
+    rc(pad + 12.0, settings_size().1 - pad - 26.0, set_w - 24.0, 22.0)
+}
+
+pub fn items_visible(page: Page) -> usize {
+    ((note_rect().top - 2.0 - list_top(page)) / item_height(page)) as usize
+}
+
+pub fn item_rect(page: Page, slot: usize) -> Rc {
+    let h = item_height(page);
+    rc(pad + 8.0, list_top(page) + slot as f32 * h, set_w - 16.0, h - 3.0)
+}
+
+pub fn power_rect(i: usize) -> Rc {
+    let w = (set_w - 16.0 - 18.0) / 4.0;
+    rc(pad + 8.0 + i as f32 * (w + 6.0), tool_rect(0).bottom + 8.0, w, 28.0)
+}
+
+pub fn toast_size() -> (f32, f32) {
+    (note_w + pad * 2.0, (note_h + gap) * max_toasts as f32 - gap + pad * 2.0)
+}
+
+// slot 0 is at the top, nearest the bar
+pub fn toast_rect(i: usize) -> Rc {
+    rc(pad, pad + i as f32 * (note_h + gap), note_w, note_h)
+}
+pub fn panel_size() -> (f32, f32) {
+    (note_w + 16.0 + pad * 2.0, head_h + (note_h + 2.0) * max_rows as f32 + 8.0 + pad * 2.0)
+}
+
+pub fn row_rect(i: usize) -> Rc {
+    rc(pad + 8.0, pad + head_h + i as f32 * (note_h + 2.0), note_w, note_h)
+}
+
+pub fn clear_rect() -> Rc {
+    rc(pad + note_w + 8.0 - 50.0, pad + 5.0, 50.0, 22.0)
+}
+
+struct IconDrag {
+    id: String,
+    // where on the icon it was grabbed, and where the press started
+    grab: f32,
+    start: f32,
+    left: f32,
+    // false until it moves far enough to be more than a click
+    moved: bool,
+}
+
+struct Desk {
+    bar: HWND,
+    top: HWND,
+    toast: HWND,
+    panel: HWND,
+    sett: HWND,
+    tray_box: HWND,
+    card: HWND,
+    pearl: HWND,
+    renderer: Renderer,
+    rx: Receiver<Feed>,
+    snap: Snap,
+    pins: Vec<Pin>,
+    order: Vec<String>,
+    icon_drag: Option<IconDrag>,
+    tray: Vec<TrayIcon>,
+    notes: Vec<Note>,
+    access: bool,
+    seen: HashSet<u32>,
+    seeded: bool,
+    cleared: HashSet<u32>,
+    toasts: Vec<(Note, Instant)>,
+    hover: Option<Hit>,
+    tracking: HWND,
+    state: settings::State,
+    cmd: Sender<Cmd>,
+    sett_open: bool,
+    sett_back: Option<Backdrop>,
+    drag: Option<usize>,
+    // the panel hangs under the clock instead of the bell
+    panel_left: bool,
+    opening: Option<(HWND, Instant)>,
+    closing: Vec<(HWND, Instant)>,
+    hover_at: Instant,
+    hover_in: HWND,
+    // where each app's icon is now, and how far it has popped in
+    slots: HashMap<String, (f32, f32)>,
+    accent: Option<u32>,
+    recolor: Option<(u32, u32, Instant)>,
+    media: Option<Media>,
+    media_cmd: Sender<media::Cmd>,
+    card_back: Option<Backdrop>,
+    // when the card started opening, while it is open
+    card_since: Option<Instant>,
+    box_open: bool,
+    box_back: Option<Backdrop>,
+    // game mode: notifications wait quietly in the panel
+    quiet: bool,
+    arrived: Instant,
+    // the full text is dropped down under it
+    peek: bool,
+    ticks: u32,
+    taskbar_created: u32,
+    ask: Sender<Ask>,
+    page: Page,
+    info: Info,
+    first: usize,
+    clock: (String, String),
+    scale: f32,
+    rect: RECT,
+    wall: Option<apps::Icon>,
+    top_rect: RECT,
+    top_back: Option<Backdrop>,
+    top_appbar: bool,
+    bar_back: Option<Backdrop>,
+    toast_back: Option<Backdrop>,
+    panel_back: Option<Backdrop>,
+    panel_open: bool,
+    replace: bool,
+    guarded: bool,
+    appbar: bool,
+}
+
+// these can pump messages, so they run after the borrow ends
+enum Act {
+    Launcher,
+    Focus(isize),
+    Start(String),
+    Pick(Vec<(isize, String)>),
+    AppMenu(Vec<isize>, Option<String>),
+    Menu,
+    Quick,
+    // true when it hangs under the clock
+    Panel(bool),
+    Open(String),
+    Access,
+    Tray(TrayIcon, u32),
+    Power(usize),
+    TrayBox,
+    Uri(&'static str),
+}
+
+thread_local! {
+    static DESK: RefCell<Option<Desk>> = const { RefCell::new(None) };
+}
+
+fn with<R>(f: impl FnOnce(&mut Desk) -> R) -> Option<R> {
+    DESK.with(|d| d.try_borrow_mut().ok().and_then(|mut d| d.as_mut().map(f)))
+}
+
+pub fn clock_text() -> (String, String) {
+    let mut t = [0u16; 64];
+    let mut d = [0u16; 64];
+    unsafe {
+        let n = GetTimeFormatEx(PCWSTR::null(), TIME_FORMAT_FLAGS(0), None, None, Some(&mut t))
+            .max(1) as usize
+            - 1;
+        let m = GetDateFormatEx(
+            PCWSTR::null(),
+            DATE_SHORTDATE,
+            None,
+            None,
+            Some(&mut d),
+            PCWSTR::null(),
+        )
+        .max(1) as usize
+            - 1;
+        (String::from_utf16_lossy(&t[..n]), String::from_utf16_lossy(&d[..m]))
+    }
+}
+
+pub fn monitor(p: POINT) -> MONITORINFO {
+    let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    unsafe {
+        let _ = GetMonitorInfoW(MonitorFromPoint(p, MONITOR_DEFAULTTOPRIMARY), &mut mi);
+    }
+    mi
+}
+
+// pixels per unit of the interface
+pub fn scale_at(p: POINT) -> f32 {
+    let (mut dx, mut dy) = (96, 96);
+    unsafe {
+        let mon = MonitorFromPoint(p, MONITOR_DEFAULTTOPRIMARY);
+        let _ = GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
+    }
+    dx as f32 / 96.0 * zoom::get()
+}
+
+// the main monitor and its scale
+pub fn primary() -> (RECT, f32) {
+    let p = POINT::default();
+    (monitor(p).rcMonitor, scale_at(p))
+}
+
+impl Desk {
+    fn px(&self, v: f32) -> i32 {
+        (v * self.scale).round() as i32
+    }
+
+    fn layout(&self) -> BarLayout {
+        let r = &self.rect;
+        BarLayout {
+            w: (r.right - r.left) as f32 / self.scale,
+            h: (r.bottom - r.top) as f32 / self.scale,
+        }
+    }
+
+    fn top_layout(&self) -> TopLayout {
+        let r = &self.top_rect;
+        TopLayout {
+            w: (r.right - r.left) as f32 / self.scale,
+            h: (r.bottom - r.top) as f32 / self.scale,
+        }
+    }
+
+    fn visible_notes(&self) -> Vec<Note> {
+        self.notes.iter().filter(|n| !self.cleared.contains(&n.id)).cloned().collect()
+    }
+
+    // Reserve a strip along one edge and return it. Asking again for the strip we
+    // already hold does nothing, otherwise our two bars would nudge each other forever.
+    fn reserve(
+        hwnd: HWND,
+        edge: u32,
+        height: i32,
+        mon: &RECT,
+        joined: &mut bool,
+        current: RECT,
+    ) -> RECT {
+        let mut d = APPBARDATA {
+            cbSize: size_of::<APPBARDATA>() as u32,
+            hWnd: hwnd,
+            uCallbackMessage: WM_APPBAR,
+            uEdge: edge,
+            ..Default::default()
+        };
+        unsafe {
+            let fresh = !*joined;
+            if fresh {
+                SHAppBarMessage(ABM_NEW, &mut d);
+                *joined = true;
+            }
+            d.rc = match edge {
+                ABE_TOP => RECT { bottom: mon.top + height, ..*mon },
+                _ => RECT { top: mon.bottom - height, ..*mon },
+            };
+            SHAppBarMessage(ABM_QUERYPOS, &mut d);
+            match edge {
+                ABE_TOP => d.rc.bottom = d.rc.top + height,
+                _ => d.rc.top = d.rc.bottom - height,
+            }
+            if fresh || d.rc != current {
+                SHAppBarMessage(ABM_SETPOS, &mut d);
+            }
+        }
+        d.rc
+    }
+
+    fn release(hwnd: HWND, joined: &mut bool) {
+        if std::mem::take(joined) {
+            let mut d = APPBARDATA {
+                cbSize: size_of::<APPBARDATA>() as u32,
+                hWnd: hwnd,
+                ..Default::default()
+            };
+            unsafe { SHAppBarMessage(ABM_REMOVE, &mut d) };
+        }
+    }
+
+    fn place(&mut self) {
+        let (mon, scale) = primary();
+        let (old, old_top) = (self.rect, self.top_rect);
+        self.scale = scale;
+        let (top_px, bar_px) = (self.px(top_h), self.px(bar_h));
+        self.top_rect =
+            Self::reserve(self.top, ABE_TOP, top_px, &mon, &mut self.top_appbar, old_top);
+        // windows only keeps space for its taskbar when auto-hide is off
+        let kept = taskbar::rect().filter(|r| {
+            self.replace
+                && !taskbar::auto_hides()
+                && r.bottom == mon.bottom
+                && r.left <= mon.left
+                && r.right >= mon.right
+        });
+        self.rect = match kept {
+            Some(r) => {
+                // explorer won't give that space back, so fill it
+                Self::release(self.bar, &mut self.appbar);
+                RECT { top: r.top.min(mon.bottom - bar_px), ..mon }
+            }
+            None => Self::reserve(self.bar, ABE_BOTTOM, bar_px, &mon, &mut self.appbar, old),
+        };
+        if self.rect != old || self.top_rect != old_top {
+            self.slice_wallpaper(&mon);
+        }
+    }
+
+    fn slice_wallpaper(&mut self, mon: &RECT) {
+        self.bar_back = self.wall.as_ref().map(|w| slice(w, mon, &self.rect));
+        self.top_back = self.wall.as_ref().map(|w| slice(w, mon, &self.top_rect));
+    }
+    fn take_over(&mut self) {
+        // never hide it without something to bring it back
+        self.guarded = self.guarded || taskbar::guard();
+        if !self.guarded {
+            return;
+        }
+        self.replace = true;
+        self.place();
+        taskbar::hide();
+        self.draw_bars();
+    }
+
+    fn show_bar(&self) {
+        unsafe {
+            for h in [self.bar, self.top, self.pearl] {
+                let cmd = if self.snap.fullscreen { SW_HIDE } else { SW_SHOWNOACTIVATE };
+                let _ = ShowWindow(h, cmd);
+                if !self.snap.fullscreen {
+                    let keep = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+                    let _ = SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, keep);
+                }
+            }
+        }
+    }
+
+    fn draw_bars(&mut self) {
+        self.draw_bar();
+        self.draw_pearl();
+        self.draw_top();
+    }
+
+    fn draw_pearl(&mut self) {
+        let l = self.layout();
+        let (size, _) = pearl_window(&l);
+        let Ok(s) = Surface::new(self.px(size.0), self.px(size.1)) else {
+            return;
+        };
+        let at = POINT { x: self.rect.left + self.px(pearl_x), y: self.rect.bottom - s.h };
+        let hover = if self.hover == Some(Hit::Launcher) { self.renderer.glow } else { 0.0 };
+        if self.renderer.draw_pearl(&s, self.scale, self.bar_back.as_ref(), &l, hover).is_ok() {
+            blit(self.pearl, at, &s, 255);
+        }
+    }
+
+    fn draw_settings(&mut self) {
+        let (at, w, h) = self.corner(settings_size());
+        if self.sett_back.is_none() {
+            self.sett_back = capture(at, w, h);
+        }
+        let Ok(s) = Surface::new(w, h) else { return };
+        let hover = self.drag.map(Hit::Slider).or(self.hover);
+        let back = self.sett_back.as_ref();
+        let drawn = if self.page == Page::Main {
+            self.renderer.draw_settings(&s, self.scale, back, &self.state, hover)
+        } else {
+            let v = PageView { page: self.page, info: &self.info, first: self.first, hover };
+            self.renderer.draw_page(&s, self.scale, back, &v)
+        };
+        if drawn.is_ok() {
+            let (at, alpha) = self.faded(self.sett, at);
+            blit(self.sett, at, &s, alpha);
+        }
+    }
+
+    fn set_zoom(&mut self, z: f32) {
+        let (mon, scale) = primary();
+        // settings must still fit between the two bars
+        let unit = scale / zoom::get();
+        let tallest = settings_size().1 + top_h + bar_h;
+        zoom::set(z, (mon.bottom - mon.top) as f32 / unit / tallest);
+        self.state.sliders[SCALE] = Some(zoom::to_slider(zoom::get()));
+        self.close_card();
+        self.place();
+        self.slots.clear(); // icons pop in at their new places
+        self.move_icons();
+        self.start_frames();
+        self.draw_bars();
+        self.draw_toasts();
+        if self.panel_open {
+            self.draw_panel();
+        }
+        if self.box_open {
+            self.draw_box();
+        }
+        if self.sett_open {
+            self.draw_settings();
+        }
+    }
+
+    fn slide_to(&mut self, i: usize, x: f32) {
+        let t = slider_track(i);
+        let v = ((x - t.left) / (t.right - t.left)).clamp(0.0, 1.0);
+        if i == SCALE {
+            // applied on release, otherwise the slider runs away from the mouse
+            self.state.sliders[i] = Some(zoom::to_slider(zoom::from_slider(v)));
+            return self.draw_settings();
+        }
+        self.state.sliders[i] = Some(v);
+        if i == TICK {
+            sound::set_level(v);
+        } else {
+            let _ = self.cmd.send(Cmd::Slide(i, v));
+        }
+        self.draw_settings();
+    }
+
+    fn go(&mut self, page: Page) {
+        self.page = page;
+        self.info = Info::default();
+        self.first = 0;
+        self.hover = None;
+        let _ = self.ask.send(Ask::Open(page));
+        if page == Page::Main {
+            let _ = self.cmd.send(Cmd::Refresh);
+        }
+        self.draw_settings();
+    }
+
+    fn scroll_page(&mut self, rows: i32) {
+        let max = self.info.items.len().saturating_sub(items_visible(self.page)) as i32;
+        self.first = (self.first as i32 + rows).clamp(0, max) as usize;
+        self.draw_settings();
+    }
+
+    fn set_quiet(&mut self, on: bool) {
+        self.quiet = on;
+        self.state.toggles[GAME] = Some(on);
+        if on {
+            self.toasts.clear();
+            self.peek = false;
+            self.draw_toasts();
+        }
+        self.draw_top();
+        if self.sett_open {
+            self.draw_settings();
+        }
+    }
+
+    fn icon_ids(&self) -> Vec<String> {
+        pins::items(&self.snap, &self.pins, &self.order)
+            .iter()
+            .map(|i| i.id().to_string())
+            .collect()
+    }
+
+    fn drag_icon(&mut self, x: f32) {
+        let l = self.layout();
+        let ids = self.icon_ids();
+        let last = ids.len().min(l.max_wins()).saturating_sub(1);
+        let Some(d) = &mut self.icon_drag else { return };
+        if !d.moved && (x - d.start).abs() < 5.0 {
+            return;
+        }
+        d.moved = true;
+        d.left = (x - d.grab).clamp(l.win(0).left, l.win(last).left);
+        let to = (((d.left - l.win(0).left) / l.cell()).round() as usize).min(last);
+        // it may have closed while held
+        let Some(from) = ids.iter().position(|i| *i == d.id) else {
+            return;
+        };
+        if from != to {
+            self.order = pins::reorder(ids, from, to, &self.order);
+            sound::tick();
+        }
+        self.hover = Some(Hit::Win(to));
+        self.move_icons();
+        self.start_frames();
+        self.draw_bar();
+    }
+
+    fn drop_icon(&mut self) -> bool {
+        let Some(d) = self.icon_drag.take() else {
+            return false;
+        };
+        unsafe {
+            let _ = ReleaseCapture();
+        }
+        if d.moved {
+            pins::change(pins::Change::Order(self.order.clone()));
+            self.start_frames(); // settle into place
+        }
+        d.moved
+    }
+
+    fn press(&mut self, hwnd: HWND, x: f32, y: f32) {
+        if let Some(Hit::Win(i)) = self.at(hwnd, x, y) {
+            let left = self.layout().win(i).left;
+            if let Some(id) = self.icon_ids().into_iter().nth(i) {
+                self.icon_drag =
+                    Some(IconDrag { id, grab: x - left, start: x, left, moved: false });
+                unsafe { SetCapture(hwnd) };
+            }
+        }
+        if let Some(Hit::Slider(i)) = self.at(hwnd, x, y) {
+            self.drag = Some(i);
+            unsafe { SetCapture(hwnd) };
+            self.slide_to(i, x);
+        }
+    }
+
+    fn release_drag(&mut self) -> bool {
+        let Some(i) = self.drag.take() else {
+            return false;
+        };
+        unsafe {
+            let _ = ReleaseCapture();
+        }
+        if i == TICK {
+            sound::save_level();
+            sound::tick();
+        }
+        if let (SCALE, Some(v)) = (i, self.state.sliders[i]) {
+            self.set_zoom(zoom::from_slider(v));
+        }
+        self.draw_settings();
+        true
+    }
+
+    // game mode is ours, so fill it in here
+    fn adopt(&mut self, s: settings::State) {
+        self.state = s;
+        self.state.toggles[GAME] = Some(self.quiet);
+    }
+
+    fn draw_top(&mut self) {
+        let r = self.top_rect;
+        let Ok(s) = Surface::new(r.right - r.left, r.bottom - r.top) else {
+            return;
+        };
+        let layout = self.top_layout();
+        let notes = self.visible_notes().len();
+        let v = TopView {
+            ticker: self.toasts.first().map(|t| &t.0).filter(|_| !self.panel_open),
+            media: self.media.as_ref(),
+            card_open: self.card_since.is_some(),
+            beat: self.arrived.elapsed().as_secs_f32(),
+            grow: (self.arrived.elapsed().as_secs_f32() / 0.22).min(1.0),
+            waiting: self.toasts.len(),
+            quiet: self.quiet,
+            box_open: self.box_open,
+            hover: self.hover,
+            clock: &self.clock,
+            notes,
+            panel_open: self.panel_open,
+            settings_open: self.sett_open,
+        };
+        if self.renderer.draw_top(&s, self.scale, self.top_back.as_ref(), &layout, &v).is_ok() {
+            blit(self.top, POINT { x: r.left, y: r.top }, &s, 255);
+        }
+    }
+
+    fn draw_bar(&mut self) {
+        let (w, h) = (self.rect.right - self.rect.left, self.rect.bottom - self.rect.top);
+        let Ok(s) = Surface::new(w, h) else { return };
+        let layout = self.layout();
+        let held = self.icon_drag.as_ref().filter(|d| d.moved).map(|d| d.id.as_str());
+        let v = BarView {
+            snap: &self.snap,
+            pins: &self.pins,
+            order: &self.order,
+            held,
+            hover: self.hover,
+            slots: &self.slots,
+        };
+        if self.renderer.draw_bar(&s, self.scale, self.bar_back.as_ref(), &layout, &v).is_ok() {
+            blit(self.bar, POINT { x: self.rect.left, y: self.rect.top }, &s, 255);
+        }
+    }
+
+    fn corner(&self, (w, h): (f32, f32)) -> (POINT, i32, i32) {
+        let (w, h) = (self.px(w), self.px(h));
+        (POINT { x: self.top_rect.right - w, y: self.top_rect.bottom }, w, h)
+    }
+
+    fn draw_toasts(&mut self) {
+        let (mut at, w, h) = self.corner(toast_size());
+        at.x = (self.top_rect.left + self.top_rect.right - w) / 2;
+        if self.toasts.is_empty() || self.snap.fullscreen || self.panel_open || !self.peek {
+            self.fade_out(self.toast);
+            return;
+        }
+        let leaving = self.closing.iter().any(|c| c.0 == self.toast);
+        if leaving || !unsafe { IsWindowVisible(self.toast).as_bool() } {
+            self.fade_in(self.toast);
+        }
+        if self.toast_back.is_none() {
+            self.toast_back = capture(at, w, h);
+        }
+        let Ok(s) = Surface::new(w, h) else { return };
+        let list: Vec<&Note> = self.toasts.iter().map(|t| &t.0).collect();
+        if self
+            .renderer
+            .draw_toasts(&s, self.scale, self.toast_back.as_ref(), &list, self.hover)
+            .is_ok()
+        {
+            let (at, alpha) = self.faded(self.toast, at);
+            blit(self.toast, at, &s, alpha);
+            unsafe {
+                let _ = ShowWindow(self.toast, SW_SHOWNOACTIVATE);
+            }
+        }
+    }
+
+    fn faded(&self, hwnd: HWND, at: POINT) -> (POINT, u8) {
+        match self.opening {
+            Some((h, since)) if h == hwnd => {
+                let e = anim::ease(since, anim::open);
+                let lift = ((1.0 - e) * 10.0 * self.scale).round() as i32;
+                (POINT { y: at.y - lift, ..at }, (e * 255.0) as u8)
+            }
+            _ => (at, 255),
+        }
+    }
+
+    fn start_frames(&self) {
+        unsafe { SetTimer(Some(self.bar), 5, anim::frame, None) };
+    }
+
+    fn fade_in(&mut self, hwnd: HWND) {
+        self.closing.retain(|c| c.0 != hwnd);
+        let old = self.opening.replace((hwnd, Instant::now()));
+        if let Some((h, _)) = old.filter(|o| o.0 != hwnd) {
+            self.redraw_for(h); // finish the previous one
+        }
+        self.start_frames();
+    }
+
+    fn fade_out(&mut self, hwnd: HWND) {
+        if self.opening.is_some_and(|o| o.0 == hwnd) {
+            self.opening = None;
+        }
+        let going = self.closing.iter().any(|c| c.0 == hwnd);
+        if !going && unsafe { IsWindowVisible(hwnd).as_bool() } {
+            self.closing.push((hwnd, Instant::now()));
+            self.start_frames();
+        }
+    }
+
+    // slide icons toward their places. Returns true while any is still moving
+    fn move_icons(&mut self) -> bool {
+        let l = self.layout();
+        let apps = self.icon_ids();
+        self.slots.retain(|k, _| apps.contains(k));
+        let mut moving = false;
+        for (i, app) in apps.into_iter().enumerate() {
+            let held = self.icon_drag.as_ref().filter(|d| d.moved && d.id == app);
+            if let Some(d) = held {
+                self.slots.insert(app, (d.left, 1.0));
+                continue;
+            }
+            let to = l.win(i).left;
+            let (x, pop) = self.slots.entry(app).or_insert((to, 0.0));
+            moving |= anim::approach(x, to, 0.28, 0.3);
+            moving |= anim::approach(pop, 1.0, 0.24, 0.01);
+        }
+        moving
+    }
+
+    fn frame(&mut self) {
+        let mut busy = false;
+        if let Some((h, since)) = self.opening {
+            if anim::ease(since, anim::open) >= 1.0 {
+                self.opening = None;
+            } else {
+                busy = true;
+            }
+            self.redraw_for(h);
+        }
+        let mut done = Vec::new();
+        for (h, since) in &self.closing {
+            let t = if anim::enabled() { since.elapsed().as_secs_f32() / anim::close } else { 1.0 };
+            if t >= 1.0 {
+                done.push(*h);
+            } else {
+                set_alpha(*h, ((1.0 - t) * 255.0) as u8);
+                busy = true;
+            }
+        }
+        for h in done {
+            self.closing.retain(|c| c.0 != h);
+            unsafe {
+                let _ = ShowWindow(h, SW_HIDE);
+            }
+            if h == self.toast {
+                self.toast_back = None;
+            }
+        }
+        if self.renderer.glow < 1.0 {
+            self.renderer.glow = anim::ease(self.hover_at, anim::hover);
+            busy |= self.renderer.glow < 1.0;
+            self.redraw_for(self.hover_in);
+        }
+        if let Some((from, to, since)) = self.recolor {
+            let t = anim::ease(since, anim::recolor);
+            color::set_accent(Some(color::mix(from, to, t)));
+            if t >= 1.0 {
+                self.recolor = None;
+            } else {
+                busy = true;
+            }
+            self.draw_bars();
+        }
+        if self.move_icons() {
+            busy = true;
+            self.draw_bar();
+        }
+        if !busy {
+            unsafe {
+                let _ = KillTimer(Some(self.bar), 5);
+            }
+            self.draw_bar();
+        }
+    }
+
+    fn open_card(&mut self) {
+        if self.card_since.is_some() || self.media.is_none() || self.snap.fullscreen {
+            return;
+        }
+        self.closing.retain(|c| c.0 != self.card);
+        self.card_since = Some(Instant::now());
+        self.card_back = None;
+        self.draw_card();
+        unsafe {
+            let _ = ShowWindow(self.card, SW_SHOWNOACTIVATE);
+            SetTimer(Some(self.bar), 3, 15, None);
+        }
+    }
+
+    fn close_card(&mut self) {
+        if self.card_since.take().is_some() {
+            unsafe {
+                let _ = KillTimer(Some(self.bar), 3);
+            }
+            self.fade_out(self.card);
+            self.draw_top();
+        }
+    }
+
+    fn draw_card(&mut self) {
+        let (Some(since), Some(m)) = (self.card_since, &self.media) else {
+            return;
+        };
+        let size = card_size();
+        let (w, h) = (self.px(size.0), self.px(size.1));
+        // tuck the shadow under the bar so the card sits right below it
+        let at = POINT {
+            x: (self.top_rect.left + self.top_rect.right - w) / 2,
+            y: self.top_rect.bottom - self.px(pad - 4.0),
+        };
+        if self.card_back.is_none() {
+            self.card_back = capture(at, w, h);
+        }
+        let Ok(s) = Surface::new(w, h) else { return };
+        let grow = (since.elapsed().as_secs_f32() / 0.20).min(1.0);
+        if self
+            .renderer
+            .draw_card(&s, self.scale, self.card_back.as_ref(), m, grow, self.hover)
+            .is_ok()
+        {
+            blit(self.card, at, &s, 255);
+        }
+    }
+
+    fn draw_box(&mut self) {
+        let n = self.tray.len();
+        let size = box_size(n);
+        let (w, h) = (self.px(size.0), self.px(size.1));
+        let d = self.top_layout().drop();
+        let x = self.top_rect.left + self.px((d.left + d.right) / 2.0) - w / 2;
+        let at = POINT { x: x.min(self.top_rect.right - w), y: self.top_rect.bottom };
+        if self.box_back.is_none() {
+            self.box_back = capture(at, w, h);
+        }
+        let Ok(s) = Surface::new(w, h) else { return };
+        if self
+            .renderer
+            .draw_box(&s, self.scale, self.box_back.as_ref(), &self.tray, self.hover)
+            .is_ok()
+        {
+            let (at, alpha) = self.faded(self.tray_box, at);
+            blit(self.tray_box, at, &s, alpha);
+        }
+    }
+
+    fn draw_panel(&mut self) {
+        let (mut at, w, h) = self.corner(panel_size());
+        if self.panel_left {
+            at.x = self.top_rect.left;
+        }
+        if self.panel_back.is_none() {
+            self.panel_back = capture(at, w, h);
+        }
+        let Ok(s) = Surface::new(w, h) else { return };
+        let notes = self.visible_notes();
+        let empty =
+            if self.access { "No notifications" } else { "Click to allow notification access" };
+        if self
+            .renderer
+            .draw_panel(&s, self.scale, self.panel_back.as_ref(), &notes, empty, self.hover)
+            .is_ok()
+        {
+            let (at, alpha) = self.faded(self.panel, at);
+            blit(self.panel, at, &s, alpha);
+        }
+    }
+
+    fn redraw_for(&mut self, hwnd: HWND) {
+        if hwnd == self.bar {
+            self.draw_bar();
+            self.draw_pearl();
+        } else if hwnd == self.pearl {
+            self.draw_pearl();
+        } else if hwnd == self.card {
+            self.draw_card();
+        } else if hwnd == self.tray_box {
+            if self.box_open {
+                self.draw_box();
+            }
+        } else if hwnd == self.sett {
+            if self.sett_open {
+                self.draw_settings();
+            }
+        } else if hwnd == self.top {
+            self.draw_top();
+        } else if hwnd == self.toast {
+            self.draw_toasts();
+        } else if self.panel_open {
+            self.draw_panel();
+        }
+    }
+
+    fn absorb(&mut self) {
+        while let Ok(f) = self.rx.try_recv() {
+            match f {
+                Feed::Snap(s) => {
+                    let changed = s.fullscreen != self.snap.fullscreen;
+                    self.snap = s;
+                    if self.move_icons() {
+                        self.start_frames();
+                    }
+                    if changed {
+                        self.close_card();
+                        self.show_bar();
+                        self.draw_toasts();
+                    }
+                }
+                Feed::Media(m) => {
+                    self.media = m;
+                    unsafe {
+                        // the bars only move while something plays
+                        if self.media.as_ref().is_some_and(|m| m.playing) {
+                            SetTimer(Some(self.bar), 4, 90, None);
+                        } else {
+                            let _ = KillTimer(Some(self.bar), 4);
+                        }
+                    }
+                    if self.media.is_none() {
+                        self.close_card();
+                    }
+                    self.draw_card();
+                }
+                Feed::Pins(p, order) => {
+                    self.pins = p;
+                    if self.icon_drag.is_none() {
+                        self.order = order;
+                    }
+                    if self.move_icons() {
+                        self.start_frames();
+                    }
+                }
+                Feed::Page(page, info) => {
+                    if page == self.page {
+                        self.info = info;
+                        let max = self.info.items.len().saturating_sub(items_visible(page));
+                        self.first = self.first.min(max);
+                    }
+                }
+                Feed::Wall(picture, accent) => {
+                    match (self.accent, accent) {
+                        (Some(a), Some(b)) if a != b => {
+                            self.recolor = Some((a, b, Instant::now()));
+                            self.start_frames();
+                        }
+                        _ => color::set_accent(accent),
+                    }
+                    self.accent = accent;
+                    self.wall = picture;
+                    self.slice_wallpaper(&primary().0);
+                }
+                Feed::Tray(t) => self.tray = t,
+                Feed::Settings(s) => {
+                    if self.drag.is_none() {
+                        self.adopt(s);
+                    }
+                }
+                Feed::Notes(None) => self.access = false,
+                Feed::Notes(Some(list)) => {
+                    self.access = true;
+                    for n in list.iter().rev() {
+                        // whatever was already there at startup doesn't pop up
+                        if self.seen.insert(n.id)
+                            && self.seeded
+                            && !self.snap.fullscreen
+                            && !self.quiet
+                        {
+                            self.toasts.insert(0, (n.clone(), Instant::now()));
+                            self.arrived = Instant::now();
+                            unsafe { SetTimer(Some(self.bar), 2, 15, None) };
+                        }
+                    }
+                    self.seeded = true;
+                    self.toasts.truncate(max_toasts);
+                    self.toasts.retain(|t| list.iter().any(|n| n.id == t.0.id));
+                    self.notes = list;
+                    let live: HashSet<u32> = self.notes.iter().map(|n| n.id).collect();
+                    self.seen.retain(|id| live.contains(id));
+                    self.cleared.retain(|id| live.contains(id));
+                    self.draw_toasts();
+                }
+            }
+        }
+        self.draw_bars();
+        if self.box_open {
+            self.draw_box();
+        }
+        if self.sett_open {
+            self.draw_settings();
+        }
+        if self.panel_open {
+            self.draw_panel();
+        }
+    }
+
+    fn timer(&mut self) {
+        self.ticks = self.ticks.wrapping_add(1);
+        if self.replace {
+            taskbar::hide(); // Explorer sometimes shows it again
+        } else if self.ticks.is_multiple_of(4) && taskbar::available() {
+            self.take_over(); // another taskbar app has gone
+        }
+        if self.card_since.is_some() && self.hover != Some(Hit::Media) && self.tracking != self.card
+        {
+            self.close_card();
+        }
+        let before = self.toasts.len();
+        // the mouse crosses the margin on its way from the pill to a card
+        let held = matches!(self.hover, Some(Hit::Toast(_) | Hit::Ticker))
+            || (self.peek && self.tracking == self.toast);
+        if !held {
+            self.toasts.retain(|t| t.1.elapsed() < Duration::from_secs(6));
+            if self.peek {
+                self.peek = false;
+                self.draw_toasts();
+            }
+        }
+        if self.toasts.len() != before {
+            self.draw_toasts();
+            self.draw_top();
+        }
+        let c = clock_text();
+        if c != self.clock {
+            self.clock = c;
+            self.draw_top();
+        }
+    }
+
+    fn at(&self, hwnd: HWND, x: f32, y: f32) -> Option<Hit> {
+        if hwnd == self.bar {
+            self.layout().hit(self.icon_ids().len(), x, y)
+        } else if hwnd == self.top {
+            self.top_layout().hit(
+                !self.toasts.is_empty() && !self.panel_open,
+                self.media.is_some(),
+                x,
+                y,
+            )
+        } else if hwnd == self.pearl {
+            let l = self.layout();
+            let d = l.pearl();
+            let (_, (cx, cy)) = pearl_window(&l);
+            let inside = (x - cx).powi(2) + (y - cy).powi(2) <= (d / 2.0).powi(2);
+            inside.then_some(Hit::Launcher)
+        } else if hwnd == self.card {
+            let buttons = [Hit::Previous, Hit::Play, Hit::Next];
+            if let Some(i) = (0..3).find(|&i| hit(&media_button(i), x, y)) {
+                return Some(buttons[i]);
+            }
+            let can_seek = self.media.as_ref().is_some_and(|m| m.length > 0.0);
+            (can_seek && hit(&seek_rect(), x, y)).then_some(Hit::Seek)
+        } else if hwnd == self.tray_box {
+            (0..self.tray.len()).find(|&i| hit(&box_cell(i), x, y)).map(Hit::Tray)
+        } else if hwnd == self.sett {
+            if !self.sett_open {
+                return None; // fading away
+            }
+            if self.page != Page::Main {
+                if hit(&back_rect(), x, y) {
+                    return Some(Hit::Back);
+                }
+                if hit(&more_rect(), x, y) {
+                    return Some(Hit::More);
+                }
+                return (0..items_visible(self.page))
+                    .find(|&i| hit(&item_rect(self.page, i), x, y))
+                    .map(|i| i + self.first)
+                    .filter(|&i| self.info.items.get(i).is_some_and(|t| t.act != Do::Nothing))
+                    .map(Hit::Item);
+            }
+            for (i, page) in [(WIFI, Page::Wifi), (BLUETOOTH, Page::Bluetooth)] {
+                if hit(&chevron_rect(i), x, y) {
+                    return Some(Hit::Goto(page));
+                }
+            }
+            if let Some(i) = (0..tools.len()).find(|&i| hit(&tool_rect(i), x, y)) {
+                return Some(Hit::Goto(tools[i]));
+            }
+            let s = &self.state;
+            if hit(&more_rect(), x, y) {
+                return Some(Hit::More);
+            }
+            for i in (0..max_sliders).filter(|&i| s.sliders[i].is_some()) {
+                if hit(&slider_track(i), x, y) {
+                    return Some(Hit::Slider(i));
+                }
+                if [VOLUME, SCALE].contains(&i) && hit(&slider_icon(i), x, y) {
+                    return Some(Hit::SliderIcon(i));
+                }
+            }
+            if let Some(i) =
+                (0..max_toggles).find(|&i| s.toggles[i].is_some() && hit(&flip_rect(i), x, y))
+            {
+                return Some(Hit::Flip(i));
+            }
+            (0..powers.len()).find(|&i| hit(&power_rect(i), x, y)).map(Hit::Power)
+        } else if hwnd == self.toast {
+            (0..self.toasts.len()).find(|&i| hit(&toast_rect(i), x, y)).map(Hit::Toast)
+        } else {
+            let n = self.visible_notes().len().min(max_rows);
+            if n > 0 && hit(&clear_rect(), x, y) {
+                return Some(Hit::Clear);
+            }
+            let rows = if n == 0 && !self.access { max_rows } else { n };
+            (0..rows).find(|&i| hit(&row_rect(i), x, y)).map(Hit::Row)
+        }
+    }
+
+    fn mouse(&mut self, hwnd: HWND, x: f32, y: f32) {
+        if let Some(i) = self.drag {
+            return self.slide_to(i, x);
+        }
+        if self.icon_drag.is_some() {
+            return self.drag_icon(x);
+        }
+        if self.tracking != hwnd {
+            let mut t = TRACKMOUSEEVENT {
+                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: hwnd,
+                dwHoverTime: 0,
+            };
+            if unsafe { TrackMouseEvent(&mut t).is_ok() } {
+                // clear what the previous window was highlighting
+                let old = std::mem::replace(&mut self.tracking, hwnd);
+                if self.hover.is_some() && !old.is_invalid() {
+                    let keep = self.hover.take();
+                    self.redraw_for(old);
+                    self.hover = keep;
+                }
+            }
+        }
+        let h = self.at(hwnd, x, y);
+        if h != self.hover {
+            self.hover = h;
+            self.hover_at = Instant::now();
+            self.hover_in = hwnd;
+            self.renderer.glow = if anim::enabled() { 0.0 } else { 1.0 };
+            self.start_frames();
+            if h.is_some() {
+                sound::tick();
+            }
+            if h == Some(Hit::Media) {
+                self.open_card();
+            }
+            if h == Some(Hit::Ticker) && !self.peek {
+                self.peek = true;
+                self.draw_toasts();
+            }
+            self.redraw_for(hwnd);
+        }
+    }
+
+    fn click(&mut self, hwnd: HWND, x: f32, y: f32) -> Option<Act> {
+        if self.drop_icon() || self.release_drag() {
+            return None;
+        }
+        match self.at(hwnd, x, y)? {
+            Hit::Slider(_) => None,
+            Hit::SliderIcon(SCALE) => {
+                self.set_zoom(1.0);
+                None
+            }
+            Hit::SliderIcon(_) => {
+                self.state.muted = !self.state.muted;
+                let _ = self.cmd.send(Cmd::Mute(self.state.muted));
+                self.draw_settings();
+                None
+            }
+            Hit::Flip(i) => {
+                let on = !self.state.toggles[i]?;
+                self.state.toggles[i] = Some(on);
+                self.draw_settings();
+                if i == GAME {
+                    self.set_quiet(on);
+                    return None;
+                }
+                let _ = self.cmd.send(Cmd::Toggle(i, on));
+                None
+            }
+            Hit::Power(i) => Some(Act::Power(i)),
+            Hit::More => Some(Act::Uri(self.page.uri())),
+            Hit::Goto(page) => {
+                self.go(page);
+                None
+            }
+            Hit::Back => {
+                self.go(Page::Main);
+                None
+            }
+            Hit::Item(i) => match self.info.items.get(i)?.act.clone() {
+                Do::Open(uri) => Some(Act::Uri(uri)),
+                act => {
+                    let _ = self.ask.send(Ask::Act(act));
+                    self.info.note = "Working...".into();
+                    self.draw_settings();
+                    None
+                }
+            },
+            Hit::Launcher => Some(Act::Launcher),
+            Hit::Win(i) => {
+                let items = pins::items(&self.snap, &self.pins, &self.order);
+                let item = items.get(i)?;
+                Some(match item.wins.as_slice() {
+                    [] => Act::Start(item.pin?.target.clone()),
+                    [one] => Act::Focus(one.hwnd),
+                    many => Act::Pick(many.iter().map(|w| (w.hwnd, w.title.clone())).collect()),
+                })
+            }
+            Hit::Media | Hit::Play => {
+                // show it now, the real state comes in a moment
+                if let Some(m) = &mut self.media {
+                    m.position = m.now();
+                    m.at = Instant::now();
+                    m.playing = !m.playing;
+                }
+                let _ = self.media_cmd.send(media::Cmd::Toggle);
+                self.draw_card();
+                self.draw_top();
+                None
+            }
+            Hit::Previous => {
+                let _ = self.media_cmd.send(media::Cmd::Previous);
+                None
+            }
+            Hit::Next => {
+                let _ = self.media_cmd.send(media::Cmd::Next);
+                None
+            }
+            Hit::Seek => {
+                let r = seek_rect();
+                let f = ((x - r.left) / (r.right - r.left)).clamp(0.0, 1.0);
+                if let Some(m) = &mut self.media {
+                    m.position = f * m.length;
+                    m.at = Instant::now();
+                }
+                let _ = self.media_cmd.send(media::Cmd::Seek(f));
+                self.draw_card();
+                None
+            }
+            Hit::Drop => Some(Act::TrayBox),
+            Hit::Ticker => {
+                let n = self.toasts.remove(0).0;
+                self.hover = None;
+                self.peek = false;
+                self.cleared.insert(n.id);
+                self.draw_toasts();
+                self.draw_top();
+                Some(Act::Open(n.aumid))
+            }
+            Hit::Tray(i) => Some(Act::Tray(self.tray.get(i)?.clone(), WM_LBUTTONUP)),
+            Hit::Quick => Some(Act::Quick),
+            Hit::Bell => Some(Act::Panel(false)),
+            Hit::Clock => Some(Act::Panel(true)),
+            Hit::Toast(i) => {
+                let n = self.toasts.remove(i).0;
+                self.hover = None;
+                self.cleared.insert(n.id);
+                self.draw_toasts();
+                self.draw_top();
+                Some(Act::Open(n.aumid))
+            }
+            Hit::Row(_) if !self.access => Some(Act::Access),
+            Hit::Row(i) => {
+                let n = self.visible_notes().get(i)?.clone();
+                self.cleared.insert(n.id);
+                Some(Act::Open(n.aumid))
+            }
+            Hit::Clear => {
+                self.cleared.extend(self.notes.iter().map(|n| n.id));
+                self.draw_panel();
+                self.draw_top();
+                None
+            }
+        }
+    }
+}
+
+fn wallpaper_path(mon: &RECT) -> Option<String> {
+    unsafe {
+        let dw: IDesktopWallpaper = CoCreateInstance(&DesktopWallpaper, None, CLSCTX_ALL).ok()?;
+        for i in 0..dw.GetMonitorDevicePathCount().ok()? {
+            let Ok(id) = dw.GetMonitorDevicePathAt(i) else {
+                continue;
+            };
+            let mut found = None;
+            if dw.GetMonitorRECT(id).is_ok_and(|r| r == *mon) {
+                if let Ok(p) = dw.GetWallpaper(id) {
+                    found = p.to_string().ok();
+                    CoTaskMemFree(Some(p.0 as *const _));
+                }
+            }
+            CoTaskMemFree(Some(id.0 as *const _));
+            if found.is_some() {
+                return found;
+            }
+        }
+        None
+    }
+}
+
+pub fn load_wallpaper(mon: &RECT) -> Option<apps::Icon> {
+    apps::picture(&wallpaper_path(mon)?, 1024)
+}
+
+// the interface color for this wallpaper; a plain desktop uses its own color
+pub fn wallpaper_accent(picture: Option<&apps::Icon>) -> Option<u32> {
+    match picture {
+        Some(p) => color::dominant(&p.px),
+        None => color::dominant(
+            &unsafe { GetSysColor(COLOR_DESKTOP) }.swap_bytes().rotate_right(8).to_le_bytes(),
+        ),
+    }
+}
+
+fn watch_wallpaper(tx: Sender<Feed>, target: isize) {
+    std::thread::spawn(move || {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        }
+        let mut last = None;
+        loop {
+            let (mon, _) = primary();
+            let path = wallpaper_path(&mon);
+            let saved = path.as_ref().and_then(|p| std::fs::metadata(p).ok()?.modified().ok());
+            let plain = unsafe { GetSysColor(COLOR_DESKTOP) };
+            let now = Some((path, saved, plain));
+            if now != last {
+                last = now;
+                let picture = load_wallpaper(&mon);
+                let accent = wallpaper_accent(picture.as_ref());
+                if tx.send(Feed::Wall(picture, accent)).is_err() {
+                    return;
+                }
+                unsafe {
+                    let _ =
+                        PostMessageW(Some(HWND(target as *mut _)), WM_FEED, WPARAM(0), LPARAM(0));
+                }
+            }
+            std::thread::sleep(Duration::from_secs(2));
+        }
+    });
+}
+
+// blurred slice of the wallpaper that sits behind a bar, assuming the "Fill" fit
+pub fn slice(pic: &apps::Icon, mon: &RECT, bar: &RECT) -> Backdrop {
+    let (mw, mh) = ((mon.right - mon.left) as f32, (mon.bottom - mon.top) as f32);
+    let k = (mw / pic.w as f32).max(mh / pic.h as f32); // screen pixels per picture pixel
+    let (ox, oy) = ((pic.w as f32 - mw / k) / 2.0, (pic.h as f32 - mh / k) / 2.0);
+    let (bw, bh) = ((bar.right - bar.left) / 4, ((bar.bottom - bar.top) / 4).max(1));
+    let mut out = Vec::with_capacity((bw * bh * 4) as usize);
+    for y in 0..bh {
+        for x in 0..bw {
+            let sx = ox + ((bar.left - mon.left + x * 4) as f32) / k;
+            let sy = oy + ((bar.top - mon.top + y * 4) as f32) / k;
+            let sx = sx.clamp(0.0, pic.w as f32 - 1.0) as usize;
+            let sy = sy.clamp(0.0, pic.h as f32 - 1.0) as usize;
+            let o = (sy * pic.w as usize + sx) * 4;
+            out.extend_from_slice(&pic.px[o..o + 4]);
+        }
+    }
+    let mut b = Backdrop { w: bw as u32, h: bh as u32, px: out };
+    b.blur();
+    b
+}
+
+fn set_alpha(hwnd: HWND, alpha: u8) {
+    unsafe {
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: alpha,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        let _ = UpdateLayeredWindow(
+            hwnd,
+            None,
+            None,
+            None,
+            None,
+            None,
+            COLORREF(0),
+            Some(&blend),
+            ULW_ALPHA,
+        );
+    }
+}
+
+fn close_panel() {
+    if let Some(h) = with(|d| {
+        d.panel_open = false;
+        d.hover = None;
+        d.panel_back = None;
+        d.draw_top();
+        d.panel
+    }) {
+        with(|d| d.fade_out(h));
+    }
+}
+
+fn close_box() {
+    if let Some(h) = with(|d| {
+        d.box_open = false;
+        d.hover = None;
+        d.box_back = None;
+        d.draw_top();
+        d.tray_box
+    }) {
+        with(|d| d.fade_out(h));
+    }
+}
+
+pub fn pin_of(id: &str) -> Option<String> {
+    let app = pins::identify(id)?;
+    with(|d| d.pins.iter().find(|p| p.same_app(&app)).map(|p| p.key.clone())).flatten()
+}
+fn close_settings() {
+    if let Some(h) = with(|d| {
+        d.release_drag();
+        d.sett_open = false;
+        d.page = Page::Main;
+        let _ = d.ask.send(Ask::Open(Page::Main));
+        d.hover = None;
+        d.sett_back = None;
+        d.draw_top();
+        d.sett
+    }) {
+        with(|d| d.fade_out(h));
+    }
+}
+
+fn power(which: usize) {
+    close_settings();
+    unsafe {
+        let (question, flag) = match which {
+            0 => {
+                let _ = LockWorkStation();
+                return;
+            }
+            1 => {
+                let _ = SetSuspendState(false, false, false);
+                return;
+            }
+            2 => (w!("Restart now? Save your work first."), "/r"),
+            _ => (w!("Shut down now? Save your work first."), "/s"),
+        };
+        let style = MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2 | MB_SETFOREGROUND;
+        if MessageBoxW(None, question, w!("Glint"), style) == IDYES {
+            let _ = std::process::Command::new("shutdown").args([flag, "/t", "0"]).spawn();
+        }
+    }
+}
+
+fn launcher() -> Option<HWND> {
+    unsafe { FindWindowW(w!("GlintLauncher"), None).ok() }
+}
+
+fn tell_launcher(msg: u32) {
+    if let Some(h) = launcher() {
+        unsafe {
+            let _ = PostMessageW(Some(h), msg, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+fn run(act: Option<Act>) {
+    match act {
+        None => {}
+        Some(Act::Launcher) => tell_launcher(crate::WM_TOGGLE),
+        Some(Act::Focus(h)) => unsafe {
+            let h = HWND(h as *mut _);
+            if GetForegroundWindow() == h && !IsIconic(h).as_bool() {
+                let _ = ShowWindowAsync(h, SW_MINIMIZE);
+            } else {
+                if IsIconic(h).as_bool() {
+                    let _ = ShowWindowAsync(h, SW_RESTORE);
+                }
+                let _ = SetForegroundWindow(h);
+            }
+        },
+        Some(Act::Tray(icon, mouse)) => tray::send(&icon, mouse),
+        Some(Act::Power(i)) => power(i),
+        Some(Act::Uri(uri)) => {
+            close_settings();
+            apps::open(uri);
+        }
+        Some(Act::TrayBox) => {
+            if with(|d| d.box_open).unwrap_or(false) {
+                return close_box();
+            }
+            if let Some(h) = with(|d| {
+                d.box_open = true;
+                d.box_back = None;
+                d.fade_in(d.tray_box);
+                d.draw_box();
+                d.draw_top();
+                d.tray_box
+            }) {
+                unsafe {
+                    let _ = ShowWindow(h, SW_SHOW);
+                    let _ = SetForegroundWindow(h);
+                }
+            }
+        }
+        Some(Act::Quick) => {
+            if with(|d| d.sett_open).unwrap_or(false) {
+                return close_settings();
+            }
+            if let Some(h) = with(|d| {
+                d.sett_open = true;
+                let known = d.state.clone();
+                d.adopt(known);
+                let _ = d.cmd.send(Cmd::Refresh);
+                d.toasts.clear();
+                d.draw_toasts();
+                d.sett_back = None;
+                d.fade_in(d.sett);
+                d.draw_settings();
+                d.draw_top();
+                d.sett
+            }) {
+                unsafe {
+                    let _ = ShowWindow(h, SW_SHOW);
+                    let _ = SetForegroundWindow(h);
+                }
+            }
+        }
+        Some(Act::Open(id)) => {
+            close_panel();
+            if !id.is_empty() {
+                apps::launch(&id);
+            }
+        }
+        Some(Act::Access) => {
+            close_panel();
+            apps::open("ms-settings:privacy-notifications");
+        }
+        Some(Act::Panel(left)) => {
+            if with(|d| d.panel_open).unwrap_or(false) {
+                return close_panel();
+            }
+            if let Some(h) = with(|d| {
+                d.panel_open = true;
+                d.panel_left = left;
+                d.panel_back = None;
+                d.fade_in(d.panel);
+                d.toasts.clear();
+                d.draw_toasts();
+                d.draw_panel();
+                d.draw_top();
+                d.panel
+            }) {
+                unsafe {
+                    let _ = ShowWindow(h, SW_SHOW);
+                    let _ = SetForegroundWindow(h);
+                }
+            }
+        }
+        Some(Act::Start(target)) => {
+            apps::open(&target);
+        }
+        Some(Act::Pick(wins)) => {
+            let Some(bar) = with(|d| d.bar) else { return };
+            let titles: Vec<HSTRING> = wins
+                .iter()
+                .map(|(_, t)| {
+                    let mut short: String = t.chars().take(60).collect();
+                    if t.chars().count() > 60 {
+                        short.push('\u{2026}');
+                    }
+                    HSTRING::from(short.replace('&', "&&"))
+                })
+                .collect();
+            let items: Vec<(usize, PCWSTR)> =
+                titles.iter().enumerate().map(|(i, t)| (i + 1, PCWSTR(t.as_ptr()))).collect();
+            if let Some((h, _)) = menu(bar, &items).checked_sub(1).and_then(|i| wins.get(i)) {
+                run(Some(Act::Focus(*h)));
+            }
+        }
+        Some(Act::AppMenu(wins, pin)) => {
+            let Some(bar) = with(|d| d.bar) else { return };
+            let close = match wins.len() {
+                1 => HSTRING::from("Close window"),
+                n => HSTRING::from(format!("Close all {n} windows")),
+            };
+            let mut list = Vec::new();
+            if pin.is_some() {
+                list.push((2, w!("Remove from taskbar")));
+            }
+            if !wins.is_empty() {
+                list.push((1, PCWSTR(close.as_ptr())));
+            }
+            match (menu(bar, &list), pin) {
+                (1, _) => {
+                    for h in wins {
+                        unsafe {
+                            let _ = PostMessageW(
+                                Some(HWND(h as *mut _)),
+                                WM_CLOSE,
+                                WPARAM(0),
+                                LPARAM(0),
+                            );
+                        }
+                    }
+                }
+                (2, Some(key)) => pins::change(pins::Change::Remove(key)),
+                _ => {}
+            }
+        }
+        Some(Act::Menu) => {
+            let Some(bar) = with(|d| d.bar) else { return };
+            match menu(bar, &[(3, w!("Task Manager")), (4, w!("Quit Glint"))]) {
+                3 => {
+                    apps::open("taskmgr.exe");
+                }
+                4 => {
+                    tell_launcher(crate::WM_EXIT);
+                    if launcher().is_none() {
+                        unsafe { PostQuitMessage(0) };
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    let xy = || {
+        let s = with(|d| d.scale).unwrap_or(1.0);
+        ((lp.0 & 0xFFFF) as i16 as f32 / s, ((lp.0 >> 16) & 0xFFFF) as i16 as f32 / s)
+    };
+    match msg {
+        WM_FEED => {
+            with(Desk::absorb);
+        }
+        WM_TIMER if wp.0 == 5 => {
+            with(Desk::frame);
+        }
+        WM_TIMER if wp.0 == 3 => {
+            with(|d| {
+                d.draw_card();
+                if d.card_since.is_some_and(|t| t.elapsed() > Duration::from_millis(260)) {
+                    SetTimer(Some(d.bar), 3, 250, None);
+                }
+            });
+        }
+        WM_TIMER if wp.0 == 4 => {
+            with(|d| {
+                if !d.snap.fullscreen {
+                    d.draw_top();
+                }
+            });
+        }
+        WM_TIMER if wp.0 == 2 => {
+            with(|d| {
+                d.draw_top();
+                if d.arrived.elapsed() > Duration::from_millis(300) {
+                    let _ = KillTimer(Some(d.bar), 2);
+                }
+            });
+        }
+        WM_TIMER => {
+            with(Desk::timer);
+        }
+        WM_MOUSEMOVE => {
+            let (x, y) = xy();
+            with(|d| d.mouse(hwnd, x, y));
+        }
+        WM_MOUSELEAVE => {
+            with(|d| {
+                if d.tracking == hwnd {
+                    d.tracking = HWND::default();
+                    if d.hover.take().is_some() {
+                        d.redraw_for(hwnd);
+                    }
+                }
+            });
+        }
+        WM_LBUTTONUP => {
+            let (x, y) = xy();
+            run(with(|d| d.click(hwnd, x, y)).flatten());
+        }
+        // tray icons need the press too, everything else acts on release
+        WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_LBUTTONDBLCLK | WM_RBUTTONDBLCLK => {
+            let (x, y) = xy();
+            if msg == WM_LBUTTONDOWN || msg == WM_LBUTTONDBLCLK {
+                with(|d| d.press(hwnd, x, y));
+            }
+            run(with(|d| match d.at(hwnd, x, y) {
+                Some(Hit::Tray(i)) => d.tray.get(i).map(|t| Act::Tray(t.clone(), msg)),
+                _ => None,
+            })
+            .flatten());
+        }
+        WM_RBUTTONUP => {
+            let (x, y) = xy();
+            run(with(|d| {
+                if ![d.bar, d.top, d.pearl, d.tray_box].contains(&hwnd) {
+                    return None;
+                }
+                Some(match d.at(hwnd, x, y) {
+                    Some(Hit::Tray(i)) => {
+                        d.tray.get(i).map_or(Act::Menu, |t| Act::Tray(t.clone(), WM_RBUTTONUP))
+                    }
+                    _ if hwnd == d.tray_box => return None,
+                    Some(Hit::Win(i)) => {
+                        let items = pins::items(&d.snap, &d.pins, &d.order);
+                        match items.get(i) {
+                            Some(t) => Act::AppMenu(
+                                t.wins.iter().map(|w| w.hwnd).collect(),
+                                t.pin.map(|p| p.key.clone()),
+                            ),
+                            _ => Act::Menu,
+                        }
+                    }
+                    _ => Act::Menu,
+                })
+            })
+            .flatten());
+        }
+        WM_MOUSEWHEEL => {
+            let delta = (wp.0 >> 16) as i16;
+            with(|d| {
+                if hwnd == d.sett && d.page != Page::Main {
+                    d.scroll_page(if delta > 0 { -3 } else { 3 });
+                }
+            });
+        }
+        WM_CAPTURECHANGED => {
+            with(|d| {
+                d.drag = None;
+                // something else took the mouse, keep the order so far
+                d.drop_icon();
+            });
+        }
+        WM_KEYDOWN if wp.0 as u16 == VK_ESCAPE.0 => {
+            close_panel();
+            close_settings();
+            close_box();
+        }
+        WM_ACTIVATE if wp.0 & 0xFFFF == WA_INACTIVE as usize => {
+            let _ = PostMessageW(Some(hwnd), WM_PANEL_BLUR, WPARAM(0), LPARAM(0));
+        }
+        WM_PANEL_BLUR => {
+            if with(|d| d.panel_open && d.panel == hwnd && GetForegroundWindow() != hwnd)
+                .unwrap_or(false)
+            {
+                close_panel();
+            }
+            if with(|d| d.box_open && d.tray_box == hwnd && GetForegroundWindow() != hwnd)
+                .unwrap_or(false)
+            {
+                close_box();
+            }
+            if with(|d| d.sett_open && d.sett == hwnd && GetForegroundWindow() != hwnd)
+                .unwrap_or(false)
+            {
+                close_settings();
+            }
+        }
+        WM_MOUSEACTIVATE
+            if with(|d| ![d.panel, d.sett, d.tray_box].contains(&hwnd)).unwrap_or(true) =>
+        {
+            return LRESULT(MA_NOACTIVATE as isize)
+        }
+        WM_APPBAR if [ABN_POSCHANGED, ABN_STATECHANGE].contains(&(wp.0 as u32)) => {
+            with(|d| {
+                d.place();
+                d.draw_bars();
+            });
+        }
+        WM_DISPLAYCHANGE if with(|d| d.bar == hwnd).unwrap_or(false) => {
+            with(|d| {
+                d.place();
+                d.draw_bars();
+            });
+        }
+        _ => {
+            // explorer restarted and forgot the space we reserved
+            with(|d| {
+                if msg == d.taskbar_created && hwnd == d.bar {
+                    d.appbar = false;
+                    d.top_appbar = false;
+                    d.place();
+                    d.draw_bars();
+                }
+            });
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        }
+    }
+    LRESULT(0)
+}
+
+pub fn start(instance: HINSTANCE) -> Result<()> {
+    unsafe {
+        let class = WNDCLASSW {
+            style: CS_DBLCLKS,
+            lpfnWndProc: Some(wndproc),
+            hInstance: instance,
+            lpszClassName: cls,
+            hCursor: LoadCursorW(None, IDC_ARROW)?,
+            ..Default::default()
+        };
+        RegisterClassW(&class);
+        let base = WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST;
+        let make = |name: PCWSTR, ex| {
+            CreateWindowExW(ex, cls, name, WS_POPUP, 0, 0, 10, 10, None, None, Some(instance), None)
+        };
+        let bar = make(w!("Glint bar"), base | WS_EX_NOACTIVATE)?;
+        let top = make(w!("Glint top bar"), base | WS_EX_NOACTIVATE)?;
+        let toast = make(w!("Glint toasts"), base | WS_EX_NOACTIVATE)?;
+        let panel = make(w!("Glint panel"), base)?;
+        let sett = make(w!("Glint settings"), base)?;
+        let tray_box = make(w!("Glint tray"), base)?;
+        let card = make(w!("Glint media"), base | WS_EX_NOACTIVATE)?;
+        // owned by the bar, so windows keeps it on top of the bar
+        let pearl = CreateWindowExW(
+            base | WS_EX_NOACTIVATE,
+            cls,
+            w!("Glint pearl"),
+            WS_POPUP,
+            0,
+            0,
+            10,
+            10,
+            Some(bar),
+            None,
+            Some(instance),
+            None,
+        )?;
+        let (tx, rx) = channel();
+        let cmd = settings::watch(tx.clone(), bar.0 as isize);
+        let media_cmd = media::watch(tx.clone(), bar.0 as isize);
+        let ask = links::watch(tx.clone(), bar.0 as isize);
+        let desk = Desk {
+            bar,
+            top,
+            toast,
+            panel,
+            sett,
+            tray_box,
+            card,
+            pearl,
+            renderer: Renderer::new()?,
+            rx,
+            snap: Snap::default(),
+            pins: Vec::new(),
+            order: Vec::new(),
+            icon_drag: None,
+            tray: Vec::new(),
+            notes: Vec::new(),
+            access: true,
+            seen: HashSet::new(),
+            seeded: false,
+            cleared: HashSet::new(),
+            toasts: Vec::new(),
+            hover: None,
+            tracking: HWND::default(),
+            state: settings::State::default(),
+            cmd,
+            sett_open: false,
+            sett_back: None,
+            drag: None,
+            panel_left: false,
+            opening: None,
+            closing: Vec::new(),
+            hover_at: Instant::now(),
+            hover_in: HWND::default(),
+            slots: HashMap::new(),
+            accent: None,
+            recolor: None,
+            media: None,
+            media_cmd,
+            card_back: None,
+            card_since: None,
+            box_open: false,
+            box_back: None,
+            quiet: false,
+            arrived: Instant::now(),
+            peek: false,
+            ticks: 0,
+            taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
+            ask,
+            page: Page::Main,
+            info: Info::default(),
+            first: 0,
+            clock: clock_text(),
+            scale: 1.0,
+            rect: RECT::default(),
+            wall: None,
+            top_rect: RECT::default(),
+            top_back: None,
+            top_appbar: false,
+            bar_back: None,
+            toast_back: None,
+            panel_back: None,
+            panel_open: false,
+            replace: false,
+            guarded: false,
+            appbar: false,
+        };
+        DESK.with(|d| *d.borrow_mut() = Some(desk));
+        with(|d| {
+            // if another taskbar app is running, the timer keeps checking
+            if taskbar::available() {
+                d.take_over();
+            }
+            if !d.replace {
+                d.place();
+                d.draw_bars();
+            }
+            d.show_bar();
+        });
+        SetTimer(Some(bar), 1, 250, None);
+        watch_windows(tx.clone(), bar.0 as isize);
+        pins::watch(tx.clone(), bar.0 as isize);
+        tray::watch(tx.clone(), bar.0 as isize);
+        watch_wallpaper(tx.clone(), bar.0 as isize);
+        watch_notes(tx, bar.0 as isize);
+    }
+    Ok(())
+}
+
+pub fn stop() {
+    with(|d| {
+        Desk::release(d.bar, &mut d.appbar);
+        Desk::release(d.top, &mut d.top_appbar);
+        if d.replace {
+            taskbar::restore();
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bar_parts_never_overlap() {
+        for (w, h) in [(2560.0, 30.0), (1280.0, 34.0), (800.0, 48.0)] {
+            let l = BarLayout { w, h };
+            let n = l.max_wins();
+            assert!(n > 5);
+            assert!(l.win(n - 1).right <= w && l.launcher().right <= l.win(0).left);
+            assert_eq!(l.hit(99, l.win(2).left + 1.0, 1.0), Some(Hit::Win(2)));
+            assert_eq!(l.hit(2, l.win(2).left + 1.0, 1.0), None);
+        }
+    }
+
+    #[test]
+    fn top_bar_parts_never_overlap() {
+        for w in [2560.0, 1280.0, 800.0] {
+            let l = TopLayout { w, h: 26.0 };
+            assert!(l.ticker().right <= l.drop().left && l.ticker().left >= 0.0);
+            assert!(l.drop().right <= l.quick().left);
+            assert!(l.quick().right <= l.bell().left && l.bell().right <= w);
+            assert!(l.clock().right <= l.ticker().left && l.clock().right <= l.media().left);
+            let mid = l.ticker().left + 5.0;
+            assert_eq!(l.hit(true, true, mid, 1.0), Some(Hit::Ticker));
+            assert_eq!(l.hit(false, false, mid, 1.0), None);
+            assert_eq!(l.hit(false, true, w / 2.0, 1.0), Some(Hit::Media));
+            assert!(l.media().right <= l.drop().left);
+        }
+    }
+
+    #[test]
+    fn settings_parts_never_overlap() {
+        let (w, h) = settings_size();
+        let mut all: Vec<Rc> = vec![more_rect()];
+        all.extend((0..max_sliders).flat_map(|i| [slider_icon(i), slider_track(i)]));
+        all.extend((0..max_toggles).map(flip_rect));
+        all.extend((0..powers.len()).map(power_rect));
+        all.extend((0..tools.len()).map(tool_rect));
+        for (i, a) in all.iter().enumerate() {
+            assert!(a.left >= pad && a.top >= pad && a.right <= w - pad && a.bottom <= h - pad);
+            for b in &all[i + 1..] {
+                let apart = a.right <= b.left
+                    || b.right <= a.left
+                    || a.bottom <= b.top
+                    || b.bottom <= a.top;
+                assert!(apart, "{a:?} {b:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn media_card_parts_never_overlap() {
+        let c = card_rect();
+        let all = [art_rect(), media_button(0), media_button(1), media_button(2), seek_rect()];
+        for (i, a) in all.iter().enumerate() {
+            assert!(
+                a.left >= c.left && a.top >= c.top && a.right <= c.right && a.bottom <= c.bottom,
+                "{a:?}"
+            );
+            for b in &all[i + 1..] {
+                let apart = a.right <= b.left
+                    || b.right <= a.left
+                    || a.bottom <= b.top
+                    || b.bottom <= a.top;
+                assert!(apart, "{a:?} {b:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn tray_box_holds_every_icon() {
+        for n in [0, 1, 6, 7, 13, 30] {
+            let (w, h) = box_size(n);
+            let tip = box_tip(n);
+            assert!(tip.right <= w - pad && tip.bottom <= h - pad);
+            for i in 0..n {
+                let c = box_cell(i);
+                assert!(c.right <= w - pad && c.bottom <= tip.top + 4.0, "{i} of {n}");
+            }
+        }
+    }
+
+    #[test]
+    fn pages_fit_the_panel() {
+        for page in [Page::Wifi, Page::Bluetooth, Page::Network, Page::System] {
+            let n = items_visible(page);
+            assert!(n >= 5, "{page:?} {n}");
+            assert!(item_rect(page, n - 1).bottom <= note_rect().top);
+            assert!(item_rect(page, 0).top >= back_rect().bottom);
+        }
+        assert!(note_rect().bottom <= settings_size().1 - pad);
+        assert!(back_rect().right <= more_rect().left);
+    }
+
+    #[test]
+    fn pearl_rises_above_the_bar() {
+        for h in [30.0, 34.0, 48.0] {
+            let l = BarLayout { w: 2560.0, h };
+            let r = l.pearl() / 2.0;
+            let (size, (cx, cy)) = pearl_window(&l);
+            let above_bar = pearl_head - (cy - r);
+            assert_eq!(above_bar, pearl_rise);
+            assert!(cy + r <= size.1, "pearl is cut off at the bottom");
+            assert!(cy - r - collar >= 1.0 && cx - r - collar >= 1.0, "collar is cut off");
+            // the pearl is centred on the spot the bar reserves for it
+            let spot = l.launcher();
+            assert!((pearl_x + cx - (spot.left + spot.right) / 2.0).abs() < 0.01);
+            assert!(pearl_x + size.0 <= l.win(0).left);
+        }
+    }
+    #[test]
+    fn notes_fit_their_windows() {
+        assert!(toast_rect(max_toasts - 1).bottom <= toast_size().1 - pad + 0.01);
+        assert!(row_rect(max_rows - 1).bottom <= panel_size().1 - pad);
+        assert!(clear_rect().bottom <= row_rect(0).top);
+    }
+}

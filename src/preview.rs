@@ -1,0 +1,340 @@
+// Draws the interface to image files, so it can be checked without taking over
+// the desktop. Debug builds only:
+//   glint --preview <file.bmp> [search]
+//   glint --preview-desk <folder>
+
+use crate::render::*;
+use crate::{apps, color, desk, feed, links, media, pins, settings, zoom};
+use std::collections::HashMap;
+use std::time::Instant;
+use windows::core::*;
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Gdi::*;
+
+pub fn launcher(path: &str, query: &str) -> Result<()> {
+    let mut a = crate::new_app(HWND::default())?;
+    let picture = desk::load_wallpaper(&desk::primary().0);
+    color::set_accent(desk::wallpaper_accent(picture.as_ref()));
+    a.scale = 2.0;
+    a.apps = apps::list();
+    a.query = query.into();
+    a.refilter();
+    let (w, h) = (190u32, 61u32);
+    let mut b = Backdrop { w, h, px: Vec::new() };
+    for y in 0..h {
+        for x in 0..w {
+            let green = ((x as f32 / 22.0).sin() * 8.0 + 38.0) < y as f32;
+            let sun = ((x as f32 - 150.0).powi(2) + (y as f32 - 20.0).powi(2)).sqrt() < 12.0;
+            b.px.extend(match (sun, green) {
+                (true, _) => [150u8, 235, 255, 255],
+                (_, true) => [50, 170, 90, 255],
+                _ => [240, 185 - (y / 3) as u8, 90, 255],
+            });
+        }
+    }
+    let sharp = b.px.clone();
+    b.blur();
+    a.backdrop = Some(b);
+    let s = a.render()?;
+    write_bmp(path, &s, &sharp, w, h)
+}
+
+// composite over a sharp background so translucency is visible, then save
+fn write_bmp(path: &str, s: &Surface, sharp: &[u8], w: u32, h: u32) -> Result<()> {
+    let src = s.pixels();
+    let mut out = Vec::with_capacity(src.len());
+    for y in 0..s.h as usize {
+        for x in 0..s.w as usize {
+            let o = (y * s.w as usize + x) * 4;
+            let bx = x * w as usize / s.w as usize;
+            let by = y * h as usize / s.h as usize;
+            let bo = (by * w as usize + bx) * 4;
+            let ia = 255 - src[o + 3] as u32;
+            for c in 0..3 {
+                out.push((src[o + c] as u32 + sharp[bo + c] as u32 * ia / 255).min(255) as u8);
+            }
+            out.push(255);
+        }
+    }
+    let mut f = Vec::new();
+    f.extend(b"BM");
+    f.extend((54 + out.len() as u32).to_le_bytes());
+    f.extend(0u32.to_le_bytes());
+    f.extend(54u32.to_le_bytes());
+    f.extend(40u32.to_le_bytes());
+    f.extend(s.w.to_le_bytes());
+    f.extend((-s.h).to_le_bytes());
+    f.extend(1u16.to_le_bytes());
+    f.extend(32u16.to_le_bytes());
+    f.extend([0u8; 24]);
+    f.extend(out);
+    std::fs::write(path, f).map_err(|_| Error::from(E_FAIL))
+}
+
+pub fn desktop(dir: &str) -> Result<()> {
+    let mut r = Renderer::new()?;
+    let (mon, _) = desk::primary();
+    let picture = desk::load_wallpaper(&mon);
+    color::set_accent(desk::wallpaper_accent(picture.as_ref()));
+    let (w, h) = (200u32, 120u32);
+    let px: Vec<u8> = (0..w * h)
+        .flat_map(|i| {
+            let (x, y) = (i % w, i / w);
+            [150 + (x / 4) as u8, 90 + (y / 2) as u8, 225 - (x / 3) as u8, 255]
+        })
+        .collect();
+    let mut b = Backdrop { w, h, px: px.clone() };
+    b.blur();
+    let note = |id, app: &str, title: &str, body: &str| feed::Note {
+        id,
+        app: app.into(),
+        aumid: String::new(),
+        title: title.into(),
+        body: body.into(),
+    };
+    let notes = [
+        note(1, "Discord", "New message", "are you getting on later? we need one more"),
+        note(2, "Steam", "Download complete", "Your game is ready to play"),
+    ];
+    let refs: Vec<&feed::Note> = notes.iter().collect();
+    let mut snap = feed::snapshot(&Default::default(), &mut Default::default());
+    snap.active = snap.wins.first().map_or(0, |w| w.hwnd);
+    for w in &mut snap.wins {
+        w.title = "Sample window".into();
+    }
+    let k = 2.0;
+    let size = |(a, b): (f32, f32)| Surface::new((a * k) as i32, (b * k) as i32);
+    let l = desk::BarLayout { w: 900.0, h: 30.0 };
+    let clock = desk::clock_text();
+    let slots = HashMap::new();
+    let pinned = pins::read();
+    let s = size((l.w, l.h))?;
+    let v = BarView {
+        snap: &snap,
+        pins: &pinned,
+        order: &[],
+        held: None,
+        hover: Some(desk::Hit::Win(1)),
+        slots: &slots,
+    };
+    r.draw_bar(&s, k, Some(&b), &l, &v)?;
+    write_bmp(&format!("{dir}/bar.bmp"), &s, &px, w, h)?;
+    let strip = RECT { top: mon.bottom - 34, ..mon };
+    let real = picture.as_ref().map(|p| desk::slice(p, &mon, &strip));
+    let l2 = desk::BarLayout { w: (mon.right - mon.left) as f32, h: 34.0 };
+    let s = Surface::new(mon.right - mon.left, 34)?;
+    r.draw_bar(&s, 1.0, real.as_ref(), &l2, &v)?;
+    write_bmp(&format!("{dir}/bar2.bmp"), &s, &px, w, h)?;
+    let s = size(desk::toast_size())?;
+    r.draw_toasts(&s, k, Some(&b), &refs, Some(desk::Hit::Toast(0)))?;
+    write_bmp(&format!("{dir}/toast.bmp"), &s, &px, w, h)?;
+    let s = size(desk::panel_size())?;
+    r.draw_panel(&s, k, Some(&b), &notes, "", Some(desk::Hit::Row(0)))?;
+    write_bmp(&format!("{dir}/panel.bmp"), &s, &px, w, h)?;
+    let l3 = desk::TopLayout { w: 900.0, h: 26.0 };
+    let mut song = media::Media {
+        title: "Sample song".into(),
+        artist: "Some artist".into(),
+        playing: true,
+        position: 74.0,
+        length: 213.0,
+        at: Instant::now(),
+        art: Some(std::sync::Arc::new(apps::Icon { w, h, px: px.clone() })),
+        key: "art-sample".into(),
+    };
+    for (name, playing) in [("card", true), ("card_paused", false)] {
+        song.playing = playing;
+        let s = size(desk::card_size())?;
+        r.draw_card(&s, k, Some(&b), &song, 1.0, Some(desk::Hit::Play))?;
+        write_bmp(&format!("{dir}/{name}.bmp"), &s, &px, w, h)?;
+    }
+    song.playing = true;
+    for (name, ticker, quiet) in [("top", Some(&notes[0]), false), ("top_quiet", None, true)] {
+        let s = size((l3.w, l3.h))?;
+        let top = TopView {
+            ticker,
+            media: Some(&song),
+            card_open: false,
+            beat: 1.3,
+            grow: 1.0,
+            waiting: 2,
+            quiet,
+            box_open: false,
+            hover: None,
+            clock: &clock,
+            notes: 2,
+            panel_open: false,
+            settings_open: false,
+        };
+        r.draw_top(&s, k, Some(&b), &l3, &top)?;
+        write_bmp(&format!("{dir}/{name}.bmp"), &s, &px, w, h)?;
+    }
+    let sample = settings::State {
+        sliders: [Some(0.62), Some(0.8), Some(0.4), Some(zoom::to_slider(1.0))],
+        muted: false,
+        toggles: [
+            Some(true),
+            Some(false),
+            Some(true),
+            Some(true),
+            Some(false),
+            Some(true),
+            Some(false),
+            Some(false),
+            Some(true),
+        ],
+    };
+    let s = size(desk::settings_size())?;
+    r.draw_settings(&s, k, Some(&b), &sample, Some(desk::Hit::Flip(1)))?;
+    write_bmp(&format!("{dir}/settings.bmp"), &s, &px, w, h)?;
+    for (name, hover, height) in
+        [("pearl", false, 34.0), ("pearl_hover", true, 34.0), ("pearl_tall", false, 48.0)]
+    {
+        let l = desk::BarLayout { w: 420.0, h: height };
+        let bar = size((l.w, l.h))?;
+        r.draw_bar(
+            &bar,
+            k,
+            Some(&b),
+            &l,
+            &BarView {
+                snap: &snap,
+                pins: &pinned,
+                order: &[],
+                held: None,
+                hover: None,
+                slots: &HashMap::new(),
+            },
+        )?;
+        let pearl = size(desk::pearl_window(&l).0)?;
+        r.draw_pearl(&pearl, k, Some(&b), &l, hover as u8 as f32)?;
+        let all = size((l.w, l.h + 24.0))?;
+        unsafe {
+            let blend = BLENDFUNCTION {
+                BlendOp: AC_SRC_OVER as u8,
+                BlendFlags: 0,
+                SourceConstantAlpha: 255,
+                AlphaFormat: AC_SRC_ALPHA as u8,
+            };
+            let _ = AlphaBlend(
+                all.dc,
+                0,
+                all.h - bar.h,
+                bar.w,
+                bar.h,
+                bar.dc,
+                0,
+                0,
+                bar.w,
+                bar.h,
+                blend,
+            );
+            let x = (desk::pearl_x * k) as i32;
+            let _ = AlphaBlend(
+                all.dc,
+                x,
+                all.h - pearl.h,
+                pearl.w,
+                pearl.h,
+                pearl.dc,
+                0,
+                0,
+                pearl.w,
+                pearl.h,
+                blend,
+            );
+        }
+        write_bmp(&format!("{dir}/{name}.bmp"), &all, &px, w, h)?;
+    }
+    // pages, with made-up names and addresses
+    let row = |glyph, title: &str, detail: &str, on, value, act| links::Item {
+        glyph,
+        title: title.into(),
+        detail: detail.into(),
+        verb: "Connect",
+        on,
+        value,
+        act,
+    };
+    let join = || links::Do::JoinWifi(String::new());
+    let pages = [
+        (
+            links::Page::Wifi,
+            links::Info {
+                items: vec![
+                    row(
+                        "\u{E701}",
+                        "Home network",
+                        "Connected, 92%",
+                        true,
+                        None,
+                        links::Do::LeaveWifi,
+                    ),
+                    row("\u{E701}", "Home network 5G", "Saved, 80%", false, None, join()),
+                    row("\u{E701}", "Coffee shop", "54%, open", false, None, join()),
+                ],
+                note: "3 networks".into(),
+                ..Default::default()
+            },
+        ),
+        (
+            links::Page::Network,
+            links::Info {
+                items: (0..14)
+                    .map(|i| {
+                        row(
+                            "",
+                            ["firefox", "Discord", "steam"][i / 5],
+                            &format!("203.0.113.{}:443", i + 10),
+                            i < 12,
+                            None,
+                            links::Do::Nothing,
+                        )
+                    })
+                    .collect(),
+                note: "12 open, 2 other, 31 listening".into(),
+                adapter: "Wi-Fi, 1.2 Gbps link".into(),
+                history: (0..45)
+                    .map(|i| {
+                        let t = i as f32;
+                        (4e7 * (1.0 + (t / 5.0).sin()) + 6e6, 9e6 * (1.0 + (t / 3.0).cos()))
+                    })
+                    .collect(),
+            },
+        ),
+        (
+            links::Page::System,
+            links::Info {
+                items: vec![
+                    row("\u{E950}", "Processor", "23%", false, Some(0.23), links::Do::Nothing),
+                    row(
+                        "\u{E964}",
+                        "Memory",
+                        "14.2 GB of 31.9 GB",
+                        false,
+                        Some(0.45),
+                        links::Do::Nothing,
+                    ),
+                    row(
+                        "\u{EDA2}",
+                        "Drive C",
+                        "210.4 GB free",
+                        false,
+                        Some(0.77),
+                        links::Do::Nothing,
+                    ),
+                    row("\u{E9D9}", "Task Manager", "", false, None, links::Do::Open("")),
+                ],
+                ..Default::default()
+            },
+        ),
+    ];
+    for (page, info) in &pages {
+        let s = size(desk::settings_size())?;
+        let hover = Some(desk::Hit::Item(1));
+        let hover = hover.filter(|_| *page == links::Page::Wifi);
+        r.draw_page(&s, k, Some(&b), &PageView { page: *page, info, first: 0, hover })?;
+        write_bmp(&format!("{dir}/page_{}.bmp", page.title()), &s, &px, w, h)?;
+    }
+    Ok(())
+}

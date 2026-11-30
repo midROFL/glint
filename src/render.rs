@@ -1,0 +1,1581 @@
+use crate::apps::Icon;
+use crate::color::{accent, accent_or, tinted};
+use crate::desk::{
+    art_rect, back_rect, box_cell, box_size, box_tip, card_rect, card_size, chevron_rect,
+    clear_rect, collar, flip_rect, graph_rect, item_rect, items_visible, max_rows, max_toasts,
+    media_button, more_rect, note_rect, panel_size, pearl_head, pearl_window, pearl_x, power_rect,
+    powers, row_rect, seek_rect, settings_size, slider_icon, slider_track, toast_rect, toast_size,
+    tool_rect, tools, BarLayout, Hit, TopLayout,
+};
+use crate::feed::{Note, Snap};
+use crate::links::{max_points, rate, Info, Page};
+use crate::media::{self, Media};
+use crate::pins::{self, Pin};
+use crate::settings::{self, max_sliders, slider_glyphs, slider_names, toggle_look};
+use crate::tray::TrayIcon;
+use crate::zoom;
+use std::collections::HashMap;
+use windows::core::*;
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Direct2D::Common::*;
+use windows::Win32::Graphics::Direct2D::*;
+use windows::Win32::Graphics::DirectWrite::*;
+use windows::Win32::Graphics::Dxgi::Common::*;
+use windows::Win32::Graphics::Gdi::*;
+use windows_numerics::{Matrix3x2, Vector2};
+
+pub const pad: f32 = 14.0; // room for the shadow
+pub const win_w: f32 = 352.0;
+pub const win_h: f32 = 94.0;
+pub const cols: usize = 7;
+const cell_w: f32 = 48.0;
+const cell_h: f32 = 46.0;
+const grid_x: f32 = pad + 8.0;
+const grid_y: f32 = pad + 42.0;
+const corner_r: f32 = 11.0;
+const icon_size: f32 = 34.0;
+pub type Rc = D2D_RECT_F;
+
+pub fn rc(x: f32, y: f32, w: f32, h: f32) -> Rc {
+    Rc { left: x, top: y, right: x + w, bottom: y + h }
+}
+
+pub fn cell_rect(slot: usize) -> Rc {
+    rc(grid_x + slot as f32 * cell_w, grid_y, cell_w, cell_h)
+}
+
+fn search_rect() -> Rc {
+    rc(pad + 8.0, pad + 8.0, win_w - 16.0, 30.0)
+}
+pub fn hit(r: &Rc, x: f32, y: f32) -> bool {
+    x >= r.left && x < r.right && y >= r.top && y < r.bottom
+}
+
+pub struct View<'a> {
+    pub query: &'a str,
+    // visible cells only: (id, icon)
+    pub cells: Vec<(&'a str, Option<&'a Icon>)>,
+    pub selected_slot: Option<usize>,
+    pub glide: f32,
+    pub status: &'a str,
+    pub loading: bool,
+}
+pub struct BarView<'a> {
+    pub snap: &'a Snap,
+    pub pins: &'a [Pin],
+    pub order: &'a [String],
+    // the icon being dragged, drawn above the others
+    pub held: Option<&'a str>,
+    pub hover: Option<Hit>,
+    pub slots: &'a HashMap<String, (f32, f32)>,
+}
+
+pub struct TopView<'a> {
+    pub ticker: Option<&'a Note>,
+    pub media: Option<&'a Media>,
+    pub card_open: bool,
+    pub beat: f32,
+    // 0 to 1 while it grows into place.
+    pub grow: f32,
+    pub waiting: usize,
+    pub quiet: bool,
+    pub box_open: bool,
+    pub hover: Option<Hit>,
+    pub clock: &'a (String, String),
+    pub notes: usize,
+    pub panel_open: bool,
+    pub settings_open: bool,
+}
+pub struct PageView<'a> {
+    pub page: Page,
+    pub info: &'a Info,
+    pub first: usize,
+    pub hover: Option<Hit>,
+}
+
+pub struct Backdrop {
+    pub w: u32,
+    pub h: u32,
+    pub px: Vec<u8>,
+}
+
+impl Backdrop {
+    pub fn blur(&mut self) {
+        let (w, h) = (self.w as usize, self.h as usize);
+        for _ in 0..3 {
+            box_blur(&mut self.px, w, h, 5, true);
+            box_blur(&mut self.px, w, h, 5, false);
+        }
+        // drop all color so the glass stays neutral
+        for p in self.px.as_chunks_mut::<4>().0 {
+            let gray = (p[0] as u32 * 11 + p[1] as u32 * 59 + p[2] as u32 * 30) / 100;
+            p[..3].fill(gray as u8);
+            p[3] = 255;
+        }
+    }
+}
+
+fn box_blur(px: &mut [u8], w: usize, h: usize, r: usize, horizontal: bool) {
+    let (lines, len) = if horizontal { (h, w) } else { (w, h) };
+    if len == 0 {
+        return;
+    }
+    let at = |line: usize, i: usize| {
+        if horizontal {
+            (line * w + i) * 4
+        } else {
+            (i * w + line) * 4
+        }
+    };
+    let mut src = vec![[0u32; 3]; len];
+    for line in 0..lines {
+        for (i, s) in src.iter_mut().enumerate() {
+            let o = at(line, i);
+            *s = [px[o] as u32, px[o + 1] as u32, px[o + 2] as u32];
+        }
+        let clamp = |i: isize| src[i.clamp(0, len as isize - 1) as usize];
+        let n = (2 * r + 1) as u32;
+        let mut sum = [0u32; 3];
+        for i in -(r as isize)..=(r as isize) {
+            let s = clamp(i);
+            (0..3).for_each(|c| sum[c] += s[c]);
+        }
+        for i in 0..len {
+            let o = at(line, i);
+            let (add, sub) = (clamp(i as isize + r as isize + 1), clamp(i as isize - r as isize));
+            for c in 0..3 {
+                px[o + c] = (sum[c] / n) as u8;
+                sum[c] = sum[c] + add[c] - sub[c];
+            }
+        }
+    }
+}
+
+pub struct Surface {
+    pub dc: HDC,
+    bmp: HBITMAP,
+    old: HGDIOBJ,
+    bits: *mut u8,
+    pub w: i32,
+    pub h: i32,
+}
+
+impl Surface {
+    pub fn new(w: i32, h: i32) -> Result<Self> {
+        unsafe {
+            let mut bi = BITMAPINFO::default();
+            bi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+            bi.bmiHeader.biWidth = w;
+            bi.bmiHeader.biHeight = -h;
+            bi.bmiHeader.biPlanes = 1;
+            bi.bmiHeader.biBitCount = 32;
+            let dc = CreateCompatibleDC(None);
+            let mut bits = std::ptr::null_mut();
+            match CreateDIBSection(Some(dc), &bi, DIB_RGB_COLORS, &mut bits, None, 0) {
+                Ok(bmp) => {
+                    let old = SelectObject(dc, bmp.into());
+                    Ok(Self { dc, bmp, old, bits: bits as *mut u8, w, h })
+                }
+                Err(e) => {
+                    let _ = DeleteDC(dc);
+                    Err(e)
+                }
+            }
+        }
+    }
+
+    pub fn pixels(&self) -> &[u8] {
+        unsafe {
+            let _ = GdiFlush();
+            std::slice::from_raw_parts(self.bits, (self.w * self.h * 4) as usize)
+        }
+    }
+}
+
+impl Drop for Surface {
+    fn drop(&mut self) {
+        unsafe {
+            SelectObject(self.dc, self.old);
+            let _ = DeleteObject(self.bmp.into());
+            let _ = DeleteDC(self.dc);
+        }
+    }
+}
+
+pub struct Renderer {
+    rt: ID2D1DCRenderTarget,
+    search: IDWriteTextFormat,
+    label: IDWriteTextFormat,
+    status: IDWriteTextFormat,
+    glyph: IDWriteTextFormat,
+    title: IDWriteTextFormat,
+    body: IDWriteTextFormat,
+    label_left: IDWriteTextFormat,
+    clock: IDWriteTextFormat,
+    icons: HashMap<String, ID2D1Bitmap>,
+    pub glow: f32,
+}
+
+// the wallpaper's color laid over the gray glass. Dark enough for white text
+fn wash() -> Option<[(f32, u32, f32); 2]> {
+    Some([(0.0, accent(0.42)?, 0.42), (1.0, accent(0.30)?, 0.36)])
+}
+
+fn col(rgb: u32, a: f32) -> D2D1_COLOR_F {
+    D2D1_COLOR_F {
+        r: ((rgb >> 16) & 255) as f32 / 255.0,
+        g: ((rgb >> 8) & 255) as f32 / 255.0,
+        b: (rgb & 255) as f32 / 255.0,
+        a,
+    }
+}
+
+fn rr(r: Rc, radius: f32) -> D2D1_ROUNDED_RECT {
+    D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius }
+}
+
+fn inset(r: Rc, d: f32) -> Rc {
+    Rc { left: r.left + d, top: r.top + d, right: r.right - d, bottom: r.bottom - d }
+}
+
+fn shift(r: Rc, dx: f32, dy: f32) -> Rc {
+    Rc { left: r.left + dx, top: r.top + dy, right: r.right + dx, bottom: r.bottom + dy }
+}
+
+impl Renderer {
+    pub fn new() -> Result<Self> {
+        unsafe {
+            let factory: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
+            let props = D2D1_RENDER_TARGET_PROPERTIES {
+                r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                },
+                ..Default::default()
+            };
+            let rt = factory.CreateDCRenderTarget(&props)?;
+            let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
+            let make = |font: PCWSTR, size: f32, align| -> Result<IDWriteTextFormat> {
+                let f = dw.CreateTextFormat(
+                    font,
+                    None,
+                    DWRITE_FONT_WEIGHT_NORMAL,
+                    DWRITE_FONT_STYLE_NORMAL,
+                    DWRITE_FONT_STRETCH_NORMAL,
+                    size,
+                    w!("en-us"),
+                )?;
+                f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+                f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+                f.SetTextAlignment(align)?;
+                let trim = DWRITE_TRIMMING {
+                    granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                    ..Default::default()
+                };
+                let sign = dw.CreateEllipsisTrimmingSign(&f)?;
+                f.SetTrimming(&trim, &sign)?;
+                Ok(f)
+            };
+            let ui = w!("Segoe UI");
+            let body = make(ui, 11.0, DWRITE_TEXT_ALIGNMENT_LEADING)?;
+            body.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP)?;
+            body.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)?;
+            Ok(Self {
+                rt,
+                body,
+                clock: make(ui, 12.0, DWRITE_TEXT_ALIGNMENT_LEADING)?,
+                label_left: make(ui, 11.5, DWRITE_TEXT_ALIGNMENT_LEADING)?,
+                title: make(w!("Segoe UI Semibold"), 12.0, DWRITE_TEXT_ALIGNMENT_LEADING)?,
+                search: make(ui, 13.0, DWRITE_TEXT_ALIGNMENT_LEADING)?,
+                label: make(ui, 12.0, DWRITE_TEXT_ALIGNMENT_CENTER)?,
+                status: make(ui, 11.0, DWRITE_TEXT_ALIGNMENT_TRAILING)?,
+                glyph: make(w!("Segoe MDL2 Assets"), 12.0, DWRITE_TEXT_ALIGNMENT_CENTER)?,
+                icons: HashMap::new(),
+                glow: 1.0,
+            })
+        }
+    }
+
+    fn solid(&self, rgb: u32, a: f32) -> Result<ID2D1SolidColorBrush> {
+        unsafe { self.rt.CreateSolidColorBrush(&col(rgb, a), None) }
+    }
+
+    // vertical gradient; stops are (position, rgb, alpha)
+    fn grad(
+        &self,
+        y0: f32,
+        y1: f32,
+        stops: &[(f32, u32, f32)],
+    ) -> Result<ID2D1LinearGradientBrush> {
+        let stops: Vec<_> = stops
+            .iter()
+            .map(|s| D2D1_GRADIENT_STOP { position: s.0, color: col(s.1, s.2) })
+            .collect();
+        unsafe {
+            let c = self.rt.CreateGradientStopCollection(
+                &stops,
+                D2D1_GAMMA_2_2,
+                D2D1_EXTEND_MODE_CLAMP,
+            )?;
+            let p = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                startPoint: Vector2 { X: 0.0, Y: y0 },
+                endPoint: Vector2 { X: 0.0, Y: y1 },
+            };
+            self.rt.CreateLinearGradientBrush(&p, None, &c)
+        }
+    }
+
+    fn fill_grad(&self, r: Rc, radius: f32, stops: &[(f32, u32, f32)]) -> Result<()> {
+        let b = self.grad(r.top, r.bottom, stops)?;
+        unsafe { self.rt.FillRoundedRectangle(&rr(r, radius), &b) };
+        Ok(())
+    }
+
+    fn stroke(&self, r: Rc, radius: f32, rgb: u32, a: f32) -> Result<()> {
+        let b = self.solid(rgb, a)?;
+        unsafe { self.rt.DrawRoundedRectangle(&rr(inset(r, 0.5), radius), &b, 1.0, None) };
+        Ok(())
+    }
+
+    fn text(&self, s: &str, f: &IDWriteTextFormat, r: Rc, rgb: u32, a: f32) -> Result<()> {
+        let t: Vec<u16> = s.encode_utf16().collect();
+        let b = self.solid(rgb, a)?;
+        unsafe {
+            self.rt.DrawText(
+                &t,
+                f,
+                &r,
+                &b,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                DWRITE_MEASURING_MODE_NATURAL,
+            )
+        };
+        Ok(())
+    }
+
+    fn bitmap(&self, w: u32, h: u32, px: &[u8], alpha: D2D1_ALPHA_MODE) -> Result<ID2D1Bitmap> {
+        let props = D2D1_BITMAP_PROPERTIES {
+            pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: alpha },
+            dpiX: 96.0,
+            dpiY: 96.0,
+        };
+        unsafe {
+            self.rt.CreateBitmap(
+                D2D_SIZE_U { width: w, height: h },
+                Some(px.as_ptr() as *const _),
+                w * 4,
+                &props,
+            )
+        }
+    }
+
+    pub fn draw(
+        &mut self,
+        s: &Surface,
+        scale: f32,
+        back: Option<&Backdrop>,
+        v: &View,
+    ) -> Result<()> {
+        self.frame(s, scale, |r| r.paint(back, v))
+    }
+
+    fn frame(
+        &mut self,
+        s: &Surface,
+        scale: f32,
+        paint: impl FnOnce(&mut Self) -> Result<()>,
+    ) -> Result<()> {
+        unsafe {
+            let bounds = RECT { left: 0, top: 0, right: s.w, bottom: s.h };
+            self.rt.BindDC(s.dc, &bounds)?;
+            self.rt.SetDpi(96.0 * scale, 96.0 * scale);
+            self.rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            self.rt.BeginDraw();
+            self.rt.Clear(Some(&col(0, 0.0)));
+            let painted = paint(self);
+            let ended = self.rt.EndDraw(None, None);
+            if ended.is_err() {
+                self.icons.clear();
+            }
+            painted.and(ended)
+        }
+    }
+    // the neutral frosted panel everything sits on. `full` is the size the backdrop covers
+    fn glass(
+        &self,
+        panel: Rc,
+        radius: f32,
+        back: Option<&Backdrop>,
+        full: (f32, f32),
+    ) -> Result<()> {
+        for i in 1..=10 {
+            let d = i as f32;
+            let b = self.solid(0x000000, 0.032 * (1.0 - d / 12.0))?;
+            unsafe {
+                self.rt.FillRoundedRectangle(&rr(shift(inset(panel, -d), 0.0, 2.0), radius + d), &b)
+            };
+        }
+        self.frost(panel, radius, back, full)?;
+        let gloss =
+            Rc { bottom: panel.top + (panel.bottom - panel.top) * 0.42, ..inset(panel, 1.0) };
+        self.fill_grad(gloss, radius - 1.0, &[(0.0, 0xFFFFFF, 0.22), (1.0, 0xFFFFFF, 0.02)])?;
+        self.stroke(inset(panel, 1.0), radius - 1.0, 0xFFFFFF, 0.28)?;
+        self.stroke(panel, radius, 0x000000, 0.60)
+    }
+
+    fn frost(
+        &self,
+        panel: Rc,
+        radius: f32,
+        back: Option<&Backdrop>,
+        full: (f32, f32),
+    ) -> Result<()> {
+        if let Some(b) = back {
+            let brush = self.back_brush(b, full, (0.0, 0.0))?;
+            unsafe { self.rt.FillRoundedRectangle(&rr(panel, radius), &brush) };
+        } else {
+            let b = self.solid(0x6A6A6A, 1.0)?;
+            unsafe { self.rt.FillRoundedRectangle(&rr(panel, radius), &b) };
+        }
+        self.fill_grad(panel, radius, &[(0.0, 0x3C3C3C, 0.46), (1.0, 0x202020, 0.56)])?;
+        match wash() {
+            Some(w) => self.fill_grad(panel, radius, &w),
+            None => Ok(()),
+        }
+    }
+
+    fn back_brush(
+        &self,
+        b: &Backdrop,
+        size: (f32, f32),
+        at: (f32, f32),
+    ) -> Result<ID2D1BitmapBrush> {
+        let bmp = self.bitmap(b.w, b.h, &b.px, D2D1_ALPHA_MODE_IGNORE)?;
+        unsafe {
+            let brush = self.rt.CreateBitmapBrush(&bmp, None, None)?;
+            brush.SetTransform(&Matrix3x2 {
+                M11: size.0 / b.w as f32,
+                M12: 0.0,
+                M21: 0.0,
+                M22: size.1 / b.h as f32,
+                M31: at.0,
+                M32: at.1,
+            });
+            brush.SetExtendModeX(D2D1_EXTEND_MODE_CLAMP);
+            brush.SetExtendModeY(D2D1_EXTEND_MODE_CLAMP);
+            Ok(brush)
+        }
+    }
+
+    fn highlight(&self, tile: Rc, k: f32) -> Result<()> {
+        if let (Some(a), Some(b)) = (accent(0.62), accent(0.46)) {
+            self.fill_grad(tile, 6.0, &[(0.0, a, 0.50 * k), (1.0, b, 0.50 * k)])?;
+        }
+        self.fill_grad(
+            tile,
+            6.0,
+            &[
+                (0.0, 0xFFFFFF, 0.42 * k),
+                (0.49, 0xFFFFFF, 0.20 * k),
+                (0.51, 0xFFFFFF, 0.12 * k),
+                (1.0, 0xFFFFFF, 0.26 * k),
+            ],
+        )?;
+        self.stroke(inset(tile, 1.0), 5.0, 0xFFFFFF, 0.28 * k)?;
+        self.stroke(tile, 6.0, 0x000000, 0.45 * k)
+    }
+
+    fn hover_light(&self, tile: Rc, strength: f32) -> Result<()> {
+        self.highlight(tile, strength * self.glow)
+    }
+
+    fn draw_icon(&mut self, key: &str, icon: Option<&Icon>, at: Rc, opacity: f32) -> Result<()> {
+        let Some(icon) = icon else {
+            return self.fill_grad(at, 5.0, &[(0.0, 0xFFFFFF, 0.5), (1.0, 0xFFFFFF, 0.15)]);
+        };
+        if !self.icons.contains_key(key) {
+            let b = self.bitmap(icon.w, icon.h, &icon.px, D2D1_ALPHA_MODE_PREMULTIPLIED)?;
+            self.icons.insert(key.to_string(), b);
+        }
+        let b = &self.icons[key];
+        unsafe {
+            self.rt.DrawBitmap(b, Some(&at), opacity, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None)
+        };
+        Ok(())
+    }
+
+    pub fn draw_bar(
+        &mut self,
+        s: &Surface,
+        scale: f32,
+        back: Option<&Backdrop>,
+        l: &BarLayout,
+        v: &BarView,
+    ) -> Result<()> {
+        self.icons.retain(|k, _| !k.starts_with("win-") || v.snap.wins.iter().any(|w| &w.key == k));
+        self.icons.retain(|k, _| !k.starts_with("pin-") || v.pins.iter().any(|p| &p.key == k));
+        self.frame(s, scale, |r| {
+            let bar = rc(0.0, 0.0, l.w, l.h);
+            r.frost(bar, 0.0, back, (l.w, l.h))?;
+            r.fill_grad(
+                Rc { bottom: l.h * 0.45, ..bar },
+                0.0,
+                &[(0.0, 0xFFFFFF, 0.20), (1.0, 0xFFFFFF, 0.03)],
+            )?;
+            r.fill_grad(
+                Rc { bottom: 1.0, ..bar },
+                0.0,
+                &[(0.0, 0x000000, 0.6), (1.0, 0x000000, 0.6)],
+            )?;
+            r.fill_grad(
+                rc(0.0, 1.0, l.w, 1.0),
+                0.0,
+                &[(0.0, 0xFFFFFF, 0.28), (1.0, 0xFFFFFF, 0.28)],
+            )?;
+            let square = |c: Rc| {
+                let n = l.h - 4.0;
+                rc((c.left + c.right - n) / 2.0, 2.5, n, n)
+            };
+
+            let items = pins::items(v.snap, v.pins, v.order);
+            let mut drawn: Vec<_> = items.iter().take(l.max_wins()).enumerate().collect();
+            drawn.sort_by_key(|(_, item)| v.held == Some(item.id()));
+            for (i, item) in drawn {
+                let (x, pop) = v.slots.get(item.id()).copied().unwrap_or((l.win(i).left, 1.0));
+                let c = rc(x, 0.0, l.cell(), l.h);
+                let running = !item.wins.is_empty();
+                let active = item.wins.iter().any(|w| w.hwnd == v.snap.active);
+                let minimized = item.wins.iter().all(|w| w.minimized);
+                if active || v.hover == Some(Hit::Win(i)) {
+                    r.highlight(square(c), if active { 1.0 } else { 0.45 * r.glow })?;
+                }
+                let swell = if v.hover == Some(Hit::Win(i)) { 1.0 + 0.14 * r.glow } else { 1.0 };
+                let n = (l.h - 14.0).clamp(14.0, 28.0) * swell * (0.4 + 0.6 * pop);
+                let cx = (c.left + c.right) / 2.0;
+                let at = rc(cx - n / 2.0, (l.h - n) / 2.0 - 1.0, n, n);
+                // closed pins are faintest, but wake up under the pointer
+                let fade = match (running, minimized) {
+                    (false, _) if v.hover == Some(Hit::Win(i)) => 0.38 + 0.40 * r.glow,
+                    (false, _) => 0.38,
+                    (true, true) => 0.68,
+                    (true, false) => 1.0,
+                };
+                let (key, icon) = item.picture();
+                r.draw_icon(key, icon, at, fade * pop)?;
+
+                // Underneath: a line for the app in use, dots for running apps (one per
+                // window, up to three; dim when all are minimized), nothing when closed.
+                let y = l.h - 5.5;
+                if active {
+                    let b = r.solid(accent_or(0.86, 0xFFFFFF), 0.95)?;
+                    unsafe { r.rt.FillRoundedRectangle(&rr(rc(cx - 7.0, y, 14.0, 2.0), 1.0), &b) };
+                } else if running {
+                    let b = r.solid(0xFFFFFF, if minimized { 0.38 } else { 0.85 })?;
+                    let dots = item.wins.len().min(3);
+                    for k in 0..dots {
+                        let x = cx + (k as f32 - (dots as f32 - 1.0) / 2.0) * 5.0;
+                        unsafe {
+                            r.rt.FillRoundedRectangle(
+                                &rr(rc(x - 1.25, y - 0.25, 2.5, 2.5), 1.25),
+                                &b,
+                            )
+                        };
+                    }
+                }
+            }
+            if let Some(Hit::Win(i)) = v.hover {
+                if let Some(item) = items.get(i) {
+                    let x = l.win(items.len().min(l.max_wins())).left + 8.0;
+                    let room = l.w - 10.0 - x;
+                    let text = item.title();
+                    if room > 60.0 {
+                        r.text(&text, &r.search, rc(x, 0.0, room, l.h), 0xFFFFFF, 0.85)?;
+                    }
+                }
+            }
+            Ok(())
+        })
+    }
+
+    pub fn draw_top(
+        &mut self,
+        s: &Surface,
+        scale: f32,
+        back: Option<&Backdrop>,
+        l: &TopLayout,
+        v: &TopView,
+    ) -> Result<()> {
+        self.frame(s, scale, |r| {
+            let bar = rc(0.0, 0.0, l.w, l.h);
+            r.frost(bar, 0.0, back, (l.w, l.h))?;
+            r.fill_grad(
+                Rc { bottom: l.h * 0.45, ..bar },
+                0.0,
+                &[(0.0, 0xFFFFFF, 0.20), (1.0, 0xFFFFFF, 0.03)],
+            )?;
+            r.fill_grad(
+                rc(0.0, l.h - 2.0, l.w, 1.0),
+                0.0,
+                &[(0.0, 0xFFFFFF, 0.18), (1.0, 0xFFFFFF, 0.18)],
+            )?;
+            r.fill_grad(
+                rc(0.0, l.h - 1.0, l.w, 1.0),
+                0.0,
+                &[(0.0, 0x000000, 0.6), (1.0, 0x000000, 0.6)],
+            )?;
+            let tile = |c: Rc| Rc {
+                left: c.left + 1.5,
+                top: c.top + 2.0,
+                right: c.right - 1.5,
+                bottom: c.bottom - 3.0,
+            };
+
+            if let (Some(m), None) = (v.media, v.ticker) {
+                r.media_pill(l, m, v)?;
+            }
+            if let Some(n) = v.ticker {
+                let e = 1.0 - (1.0 - v.grow).powi(3);
+                let full = l.ticker();
+                let (mid, half) = (
+                    (full.left + full.right) / 2.0,
+                    (full.right - full.left) / 2.0 * (0.35 + 0.65 * e),
+                );
+                let pill = Rc { left: mid - half, right: mid + half, top: 2.0, bottom: l.h - 3.0 };
+                let round = (pill.bottom - pill.top) / 2.0;
+                r.fill_grad(pill, round, &[(0.0, 0x000000, 0.50 * e), (1.0, 0x000000, 0.30 * e)])?;
+                let shine = if v.hover == Some(Hit::Ticker) { 0.34 } else { 0.16 };
+                r.fill_grad(
+                    Rc { bottom: pill.top + round, ..pill },
+                    round / 2.0,
+                    &[(0.0, 0xFFFFFF, shine * e), (1.0, 0xFFFFFF, 0.02)],
+                )?;
+                r.stroke(pill, round, accent_or(0.75, 0xFFFFFF), 0.65 * e)?;
+                let mut app = n.app.clone();
+                if v.waiting > 1 {
+                    app += &format!("  +{}", v.waiting - 1);
+                }
+                let split = pill.right - 120.0;
+                let body = if n.body.is_empty() {
+                    n.title.clone()
+                } else {
+                    format!("{}:  {}", n.title, n.body)
+                };
+                r.text(
+                    "\u{EA8F}",
+                    &r.glyph,
+                    rc(pill.left + 4.0, pill.top, 22.0, round * 2.0),
+                    0xFFFFFF,
+                    e,
+                )?;
+                r.text(
+                    &body,
+                    &r.label_left,
+                    Rc { left: pill.left + 28.0, right: split - 6.0, ..pill },
+                    0xFFFFFF,
+                    e,
+                )?;
+                r.text(
+                    &app,
+                    &r.status,
+                    Rc { left: split, right: pill.right - 12.0, ..pill },
+                    0xFFFFFF,
+                    0.65 * e,
+                )?;
+            }
+
+            for (c, h, on) in [
+                (l.drop(), Hit::Drop, v.box_open),
+                (l.quick(), Hit::Quick, v.settings_open),
+                (l.bell(), Hit::Bell, v.panel_open),
+                (l.clock(), Hit::Clock, false),
+            ] {
+                if on || v.hover == Some(h) {
+                    r.highlight(tile(c), if on { 1.0 } else { 0.6 * r.glow })?;
+                }
+            }
+            let lift = |c: Rc| Rc { bottom: c.bottom - 1.0, ..c };
+            r.text(
+                if v.box_open { "\u{E70E}" } else { "\u{E70D}" },
+                &r.glyph,
+                lift(l.drop()),
+                0xFFFFFF,
+                0.85,
+            )?;
+            r.text("\u{E713}", &r.glyph, lift(l.quick()), 0xFFFFFF, 0.85)?;
+            // A moon replaces the bell while game mode keeps things quiet.
+            let bell = if v.quiet { "\u{E708}" } else { "\u{EA8F}" };
+            let b = lift(l.bell());
+            if v.notes == 0 {
+                r.text(bell, &r.glyph, b, 0xFFFFFF, 0.85)?;
+            } else {
+                r.text(bell, &r.glyph, Rc { right: b.right - 14.0, ..b }, 0xFFFFFF, 1.0)?;
+                let n = if v.notes > 9 { "9+".to_string() } else { v.notes.to_string() };
+                r.text(&n, &r.label, Rc { left: b.left + 18.0, ..b }, 0xFFFFFF, 1.0)?;
+            }
+            let c = lift(l.clock());
+            r.text(
+                &format!("{}   {}", v.clock.0, v.clock.1),
+                &r.clock,
+                Rc { left: c.left + 10.0, ..c },
+                0xFFFFFF,
+                0.95,
+            )
+        })
+    }
+    // circular gradient lit from `origin`, given as an offset from the centre
+    fn radial(
+        &self,
+        c: (f32, f32),
+        r: f32,
+        origin: (f32, f32),
+        stops: &[(f32, u32, f32)],
+    ) -> Result<ID2D1RadialGradientBrush> {
+        let stops: Vec<_> = stops
+            .iter()
+            .map(|s| D2D1_GRADIENT_STOP { position: s.0, color: col(s.1, s.2) })
+            .collect();
+        unsafe {
+            let g = self.rt.CreateGradientStopCollection(
+                &stops,
+                D2D1_GAMMA_2_2,
+                D2D1_EXTEND_MODE_CLAMP,
+            )?;
+            let p = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
+                center: Vector2 { X: c.0, Y: c.1 },
+                gradientOriginOffset: Vector2 { X: origin.0, Y: origin.1 },
+                radiusX: r,
+                radiusY: r,
+            };
+            self.rt.CreateRadialGradientBrush(&p, None, &g)
+        }
+    }
+
+    pub fn draw_pearl(
+        &mut self,
+        s: &Surface,
+        scale: f32,
+        back: Option<&Backdrop>,
+        l: &BarLayout,
+        hover: f32,
+    ) -> Result<()> {
+        self.frame(s, scale, |p| {
+            let (size, (x, y)) = pearl_window(l);
+            let r = l.pearl() / 2.0;
+            let e = |x: f32, y: f32, rx: f32, ry: f32| D2D1_ELLIPSE {
+                point: Vector2 { X: x, Y: y },
+                radiusX: rx,
+                radiusY: ry,
+            };
+            unsafe {
+                // Collar: the bar's own glass, continued up and around the pearl. The
+                // fills line up with the bar's, so inside the bar it is seamless.
+                let big = r + collar;
+                let disc = e(x, y, big, big);
+                let (top, end) = (pearl_head, pearl_head + l.h);
+                match back {
+                    Some(b) => {
+                        let brush = p.back_brush(b, (l.w, l.h), (-pearl_x, top))?;
+                        p.rt.FillEllipse(&disc, &brush);
+                    }
+                    None => p.rt.FillEllipse(&disc, &p.solid(0x6A6A6A, 1.0)?),
+                }
+                p.rt.FillEllipse(
+                    &disc,
+                    &p.grad(top, end, &[(0.0, 0x3C3C3C, 0.46), (1.0, 0x202020, 0.56)])?,
+                );
+                if let Some(w) = wash() {
+                    p.rt.FillEllipse(&disc, &p.grad(top, end, &w)?);
+                }
+                let gloss = [
+                    (0.0, 0xFFFFFF, 0.20),
+                    (0.45, 0xFFFFFF, 0.03),
+                    (0.451, 0xFFFFFF, 0.0),
+                    (1.0, 0xFFFFFF, 0.0),
+                ];
+                p.rt.FillEllipse(&disc, &p.grad(top, end, &gloss)?);
+                let clip = rc(0.0, 0.0, size.0, top + 1.5);
+                p.rt.PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                p.rt.DrawEllipse(
+                    &e(x, y, big - 0.5, big - 0.5),
+                    &p.solid(0x000000, 0.60)?,
+                    1.0,
+                    None,
+                );
+                p.rt.DrawEllipse(
+                    &e(x, y, big - 1.5, big - 1.5),
+                    &p.solid(0xFFFFFF, 0.28)?,
+                    1.0,
+                    None,
+                );
+                p.rt.PopAxisAlignedClip();
+                // socket: a dark recess with light catching its lower lip
+                if hover > 0.0 {
+                    let a = 0.55 * hover;
+                    let glow = p.radial(
+                        (x, y),
+                        big,
+                        (0.0, 0.0),
+                        &[(0.0, 0xFFFFFF, a), (r / big, 0xFFFFFF, a), (1.0, 0xFFFFFF, 0.0)],
+                    )?;
+                    p.rt.FillEllipse(&e(x, y, big - 1.0, big - 1.0), &glow);
+                }
+                p.rt.FillEllipse(&e(x, y, r + 1.5, r + 1.5), &p.solid(0x000000, 0.55)?);
+                let lip = p.grad(
+                    y - r,
+                    y + r,
+                    &[(0.0, 0xFFFFFF, 0.0), (0.55, 0xFFFFFF, 0.04), (1.0, 0xFFFFFF, 0.40)],
+                )?;
+                p.rt.DrawEllipse(&e(x, y, r + 1.8, r + 1.8), &lip, 1.0, None);
+                let body = p.radial(
+                    (x, y),
+                    r * 1.05,
+                    (-r * 0.28, -r * 0.36),
+                    &[
+                        (0.0, 0xFFFFFF, 1.0),
+                        (0.35, tinted(0xF1F1F1, 0.55), 1.0),
+                        (0.68, tinted(0xC9C9C9, 0.50), 1.0),
+                        (0.90, tinted(0x8C8C8C, 0.55), 1.0),
+                        (1.0, tinted(0x6A6A6A, 0.60), 1.0),
+                    ],
+                )?;
+                p.rt.FillEllipse(&e(x, y, r, r), &body);
+                let bounce = p.radial(
+                    (x + r * 0.16, y + r * 0.62),
+                    r * 0.62,
+                    (0.0, 0.0),
+                    &[(0.0, 0xFFFFFF, 0.60), (1.0, 0xFFFFFF, 0.0)],
+                )?;
+                p.rt.FillEllipse(&e(x, y, r - 0.5, r - 0.5), &bounce);
+                let sheen = p.radial(
+                    (x - r * 0.1, y - r * 0.1),
+                    r * 0.95,
+                    (0.0, 0.0),
+                    &[
+                        (0.0, 0xFFFFFF, 0.0),
+                        (0.55, 0xFFFFFF, 0.0),
+                        (0.72, 0xFFFFFF, 0.26),
+                        (0.86, 0xFFFFFF, 0.0),
+                        (1.0, 0xFFFFFF, 0.0),
+                    ],
+                )?;
+                p.rt.FillEllipse(&e(x, y, r - 1.0, r - 1.0), &sheen);
+                let top = p.grad(
+                    y - r * 0.86,
+                    y - r * 0.08,
+                    &[(0.0, 0xFFFFFF, 0.95), (1.0, 0xFFFFFF, 0.0)],
+                )?;
+                p.rt.FillEllipse(&e(x - r * 0.06, y - r * 0.47, r * 0.60, r * 0.40), &top);
+                let spark = p.radial(
+                    (x - r * 0.34, y - r * 0.48),
+                    r * 0.20,
+                    (0.0, 0.0),
+                    &[(0.0, 0xFFFFFF, 1.0), (1.0, 0xFFFFFF, 0.0)],
+                )?;
+                p.rt.FillEllipse(&e(x - r * 0.34, y - r * 0.48, r * 0.20, r * 0.20), &spark);
+                if hover > 0.0 {
+                    let glow = p.solid(0xFFFFFF, 0.22 * hover)?;
+                    p.rt.FillEllipse(&e(x, y, r, r), &glow);
+                }
+                p.rt.DrawEllipse(&e(x, y, r - 1.0, r - 1.0), &p.solid(0xFFFFFF, 0.18)?, 1.0, None);
+                p.rt.DrawEllipse(
+                    &e(x, y, r - 0.25, r - 0.25),
+                    &p.solid(0x1A1A1A, 0.38)?,
+                    1.0,
+                    None,
+                );
+            }
+            Ok(())
+        })
+    }
+
+    pub fn draw_settings(
+        &mut self,
+        s: &Surface,
+        scale: f32,
+        back: Option<&Backdrop>,
+        v: &settings::State,
+        hover: Option<Hit>,
+    ) -> Result<()> {
+        self.frame(s, scale, |r| {
+            let (w, h) = settings_size();
+            let panel = rc(pad, pad, w - pad * 2.0, h - pad * 2.0);
+            r.glass(panel, corner_r, back, (w, h))?;
+            r.text("Settings", &r.title, rc(pad + 14.0, pad, 120.0, 32.0), 0xFFFFFF, 1.0)?;
+            if hover == Some(Hit::More) {
+                r.hover_light(more_rect(), 0.6)?;
+            }
+            r.text("All settings", &r.label, more_rect(), 0xFFFFFF, 0.85)?;
+
+            for i in 0..max_sliders {
+                let (icon, t) = (slider_icon(i), slider_track(i));
+                let y = (t.top + t.bottom) / 2.0;
+                let muted = i == settings::VOLUME && v.muted;
+                if hover == Some(Hit::SliderIcon(i)) {
+                    r.hover_light(icon, 0.6)?;
+                }
+                let glyph = if muted { "\u{E74F}" } else { slider_glyphs[i] };
+                let Some(value) = v.sliders[i] else {
+                    r.text(glyph, &r.glyph, icon, 0xFFFFFF, 0.35)?;
+                    r.text(
+                        &format!("{} not available", slider_names[i]),
+                        &r.label,
+                        t,
+                        0xFFFFFF,
+                        0.40,
+                    )?;
+                    continue;
+                };
+                let dim = if muted { 0.4 } else { 1.0 };
+                r.text(glyph, &r.glyph, icon, 0xFFFFFF, 0.95)?;
+                let groove = rc(t.left, y - 3.0, t.right - t.left, 6.0);
+                r.fill_grad(groove, 3.0, &[(0.0, 0x000000, 0.62), (1.0, 0x000000, 0.34)])?;
+                r.stroke(shift(groove, 0.0, 1.0), 3.0, 0xFFFFFF, 0.14)?;
+                let x = t.left + 7.0 + (t.right - t.left - 14.0) * value;
+                r.fill_grad(
+                    rc(t.left, y - 3.0, x - t.left, 6.0),
+                    3.0,
+                    &[
+                        (0.0, accent_or(0.80, 0xFFFFFF), 0.90 * dim),
+                        (1.0, accent_or(0.60, 0xB8B8B8), 0.80 * dim),
+                    ],
+                )?;
+                let e =
+                    |d: f32| D2D1_ELLIPSE { point: Vector2 { X: x, Y: y }, radiusX: d, radiusY: d };
+                let big = if hover == Some(Hit::Slider(i)) { 8.0 } else { 7.0 };
+                let body = r.radial(
+                    (x, y),
+                    big,
+                    (-2.0, -2.6),
+                    &[
+                        (0.0, 0xFFFFFF, 1.0),
+                        (0.55, tinted(0xD6D6D6, 0.5), 1.0),
+                        (1.0, tinted(0x7C7C7C, 0.55), 1.0),
+                    ],
+                )?;
+                unsafe {
+                    r.rt.FillEllipse(
+                        &D2D1_ELLIPSE {
+                            point: Vector2 { X: x, Y: y + 1.0 },
+                            radiusX: big + 0.5,
+                            radiusY: big + 0.5,
+                        },
+                        &r.solid(0x000000, 0.35)?,
+                    );
+                    r.rt.FillEllipse(&e(big), &body);
+                    r.rt.DrawEllipse(&e(big - 0.25), &r.solid(0x1A1A1A, 0.7)?, 1.0, None);
+                }
+                let shown = if i == settings::SCALE { zoom::from_slider(value) } else { value };
+                let pct = format!("{}%", (shown * 100.0).round() as i32);
+                r.text(&pct, &r.label, rc(t.right + 4.0, t.top, 40.0, 32.0), 0xFFFFFF, 0.85)?;
+            }
+
+            for (i, (glyph, label)) in toggle_look.iter().enumerate() {
+                let c = flip_rect(i);
+                let on = v.toggles[i] == Some(true);
+                r.fill_grad(c, 6.0, &[(0.0, 0x000000, 0.26), (1.0, 0x000000, 0.16)])?;
+                if on {
+                    r.highlight(c, 1.0)?;
+                } else if hover == Some(Hit::Flip(i)) {
+                    r.hover_light(c, 0.45)?;
+                }
+                let a = match v.toggles[i] {
+                    None => 0.30,
+                    Some(false) => 0.65,
+                    Some(true) => 1.0,
+                };
+                r.text(glyph, &r.glyph, rc(c.left + 4.0, c.top, 26.0, 33.0), 0xFFFFFF, a)?;
+                r.text(
+                    label,
+                    &r.search,
+                    rc(c.left + 34.0, c.top, c.right - c.left - 52.0, 33.0),
+                    0xFFFFFF,
+                    a,
+                )?;
+                let opens = [(settings::WIFI, Page::Wifi), (settings::BLUETOOTH, Page::Bluetooth)]
+                    .iter()
+                    .find(|o| o.0 == i)
+                    .map(|o| o.1);
+                if let Some(page) = opens {
+                    let arrow = chevron_rect(i);
+                    if hover == Some(Hit::Goto(page)) {
+                        r.hover_light(inset(arrow, 2.0), 0.8)?;
+                    }
+                    r.text("\u{E76C}", &r.glyph, arrow, 0xFFFFFF, 0.9)?;
+                }
+                let lamp_x = c.right - if opens.is_some() { 36.0 } else { 12.0 };
+                let lamp = D2D1_ELLIPSE {
+                    point: Vector2 { X: lamp_x, Y: c.top + 16.5 },
+                    radiusX: 3.0,
+                    radiusY: 3.0,
+                };
+                unsafe {
+                    let (rgb, la) =
+                        if on { (accent_or(0.90, 0xFFFFFF), 1.0) } else { (0x000000, 0.45) };
+                    r.rt.FillEllipse(&lamp, &r.solid(rgb, la)?);
+                    r.rt.DrawEllipse(&lamp, &r.solid(0x000000, 0.5)?, 1.0, None);
+                }
+            }
+
+            for (i, page) in tools.iter().enumerate() {
+                let c = tool_rect(i);
+                r.fill_grad(c, 6.0, &[(0.0, 0x000000, 0.26), (1.0, 0x000000, 0.16)])?;
+                if hover == Some(Hit::Goto(*page)) {
+                    r.hover_light(c, 0.6)?;
+                }
+                let glyph = if *page == Page::Network { "\u{E968}" } else { "\u{E9D9}" };
+                r.text(glyph, &r.glyph, rc(c.left + 4.0, c.top, 26.0, 30.0), 0xFFFFFF, 0.95)?;
+                r.text(
+                    page.title(),
+                    &r.search,
+                    rc(c.left + 34.0, c.top, 80.0, 30.0),
+                    0xFFFFFF,
+                    0.95,
+                )?;
+                r.text("\u{E76C}", &r.glyph, Rc { left: c.right - 28.0, ..c }, 0xFFFFFF, 0.9)?;
+            }
+
+            for (i, label) in powers.iter().enumerate() {
+                let c = power_rect(i);
+                r.fill_grad(
+                    c,
+                    6.0,
+                    &[
+                        (0.0, 0xFFFFFF, 0.24),
+                        (0.49, 0xFFFFFF, 0.12),
+                        (0.51, 0x000000, 0.06),
+                        (1.0, 0xFFFFFF, 0.10),
+                    ],
+                )?;
+                if hover == Some(Hit::Power(i)) {
+                    r.hover_light(c, 0.8)?;
+                }
+                r.stroke(c, 6.0, 0x000000, 0.45)?;
+                r.text(label, &r.label, c, 0xFFFFFF, 0.95)?;
+            }
+            Ok(())
+        })
+    }
+
+    pub fn draw_page(
+        &mut self,
+        s: &Surface,
+        scale: f32,
+        back: Option<&Backdrop>,
+        v: &PageView,
+    ) -> Result<()> {
+        self.frame(s, scale, |r| {
+            let (w, h) = settings_size();
+            let panel = rc(pad, pad, w - pad * 2.0, h - pad * 2.0);
+            r.glass(panel, corner_r, back, (w, h))?;
+            let b = back_rect();
+            if v.hover == Some(Hit::Back) {
+                r.hover_light(b, 0.6)?;
+            }
+            r.text("\u{E76B}", &r.glyph, Rc { right: b.left + 24.0, ..b }, 0xFFFFFF, 0.95)?;
+            r.text(v.page.title(), &r.title, Rc { left: b.left + 26.0, ..b }, 0xFFFFFF, 1.0)?;
+            if v.hover == Some(Hit::More) {
+                r.hover_light(more_rect(), 0.6)?;
+            }
+            r.text("In Windows", &r.label, more_rect(), 0xFFFFFF, 0.85)?;
+            if v.page == Page::Network {
+                r.graph(v.info)?;
+            }
+            let n = items_visible(v.page);
+            if v.info.items.is_empty() && v.info.note.is_empty() {
+                r.text("Loading...", &r.label, panel, 0xFFFFFF, 0.7)?;
+            }
+            for (slot, (i, item)) in
+                v.info.items.iter().enumerate().skip(v.first).take(n).enumerate()
+            {
+                let c = item_rect(v.page, slot);
+                let hover = v.hover == Some(Hit::Item(i));
+                r.fill_grad(c, 6.0, &[(0.0, 0x000000, 0.24), (1.0, 0x000000, 0.15)])?;
+                if hover {
+                    r.hover_light(c, 0.6)?;
+                } else if item.on && v.page != Page::Network {
+                    r.highlight(c, 0.85)?;
+                }
+                let mut x = c.left + 8.0;
+                let line = if item.value.is_some() { Rc { bottom: c.top + 26.0, ..c } } else { c };
+                if !item.glyph.is_empty() {
+                    r.text(
+                        item.glyph,
+                        &r.glyph,
+                        Rc { left: c.left + 4.0, right: c.left + 30.0, ..line },
+                        0xFFFFFF,
+                        0.95,
+                    )?;
+                    x = c.left + 34.0;
+                }
+                let detail = if hover { item.verb } else { &item.detail };
+                // addresses get more room than names
+                let split = if v.page == Page::Network { c.left + 92.0 } else { c.right - 118.0 };
+                let (name, size) =
+                    if v.page == Page::Network { (&r.label_left, 0.95) } else { (&r.search, 1.0) };
+                r.text(&item.title, name, Rc { left: x, right: split, ..line }, 0xFFFFFF, size)?;
+                let strong = if hover || item.on { 1.0 } else { 0.65 };
+                r.text(
+                    detail,
+                    &r.status,
+                    Rc { left: split + 4.0, right: c.right - 8.0, ..line },
+                    0xFFFFFF,
+                    strong,
+                )?;
+                if let Some(value) = item.value {
+                    let g = rc(c.left + 34.0, c.bottom - 13.0, c.right - c.left - 44.0, 6.0);
+                    r.fill_grad(g, 3.0, &[(0.0, 0x000000, 0.62), (1.0, 0x000000, 0.34)])?;
+                    let fill = Rc { right: g.left + (g.right - g.left) * value, ..g };
+                    r.fill_grad(
+                        fill,
+                        3.0,
+                        &[
+                            (0.0, accent_or(0.80, 0xFFFFFF), 0.9),
+                            (1.0, accent_or(0.60, 0xB8B8B8), 0.8),
+                        ],
+                    )?;
+                }
+            }
+            let total = v.info.items.len();
+            if total > n && n > 0 {
+                let (top, bottom) = (item_rect(v.page, 0).top, item_rect(v.page, n - 1).bottom);
+                let len = ((bottom - top) * n as f32 / total as f32).max(16.0);
+                let y = top + (bottom - top - len) * v.first as f32 / (total - n) as f32;
+                r.fill_grad(
+                    rc(w - pad - 6.0, y, 3.0, len),
+                    1.5,
+                    &[(0.0, 0xFFFFFF, 0.6), (1.0, 0xFFFFFF, 0.4)],
+                )?;
+            }
+            r.text(&v.info.note, &r.label, note_rect(), 0xFFFFFF, 0.75)
+        })
+    }
+
+    fn graph(&self, d: &Info) -> Result<()> {
+        let g = graph_rect();
+        let (down, up) = d.history.last().copied().unwrap_or((0.0, 0.0));
+        let half = (g.right - g.left) / 2.0;
+        let top = g.top - 42.0;
+        for (k, glyph, value, word) in
+            [(0.0, "\u{E896}", down, "Download"), (1.0, "\u{E898}", up, "Upload")]
+        {
+            let x = g.left + k * half;
+            self.text(glyph, &self.glyph, rc(x, top, 24.0, 22.0), 0xFFFFFF, 0.95)?;
+            let text = if d.history.is_empty() { "...".to_string() } else { rate(value) };
+            self.text(&text, &self.title, rc(x + 26.0, top, 66.0, 22.0), 0xFFFFFF, 1.0)?;
+            self.text(word, &self.label_left, rc(x + 88.0, top, half - 88.0, 22.0), 0xFFFFFF, 0.6)?;
+        }
+        self.text(
+            &d.adapter,
+            &self.label_left,
+            rc(g.left + 4.0, top + 21.0, g.right - g.left - 8.0, 18.0),
+            0xFFFFFF,
+            0.7,
+        )?;
+
+        self.fill_grad(g, 6.0, &[(0.0, 0x000000, 0.42), (1.0, 0x000000, 0.24)])?;
+        self.stroke(g, 6.0, 0x000000, 0.4)?;
+        // at least 1 Mbps tall, so idle noise doesn't look like traffic
+        let peak = d.history.iter().fold(1e6f32, |m, p| m.max(p.0).max(p.1));
+        let step = (g.right - g.left - 8.0) / max_points as f32;
+        let floor = g.bottom - 4.0;
+        let tall = g.bottom - g.top - 10.0;
+        let from = max_points - d.history.len().min(max_points);
+        let body = self.grad(
+            g.top,
+            g.bottom,
+            &[(0.0, accent_or(0.82, 0xFFFFFF), 0.95), (1.0, accent_or(0.55, 0xA0A0A0), 0.75)],
+        )?;
+        let line = self.solid(0xFFFFFF, 0.95)?;
+        let mut last: Option<Vector2> = None;
+        for (i, (down, up)) in d.history.iter().enumerate() {
+            let x = g.left + 4.0 + (from + i) as f32 * step;
+            let y = floor - tall * (down / peak);
+            let p = Vector2 { X: x + step / 2.0, Y: floor - tall * (up / peak) };
+            unsafe {
+                self.rt.FillRectangle(
+                    &Rc { left: x, top: y.min(floor - 0.5), right: x + step - 0.8, bottom: floor },
+                    &body,
+                );
+                if let Some(q) = last {
+                    self.rt.DrawLine(q, p, &line, 1.2, None);
+                }
+            }
+            last = Some(p);
+        }
+        Ok(())
+    }
+
+    fn picture(&mut self, key: &str, icon: &Icon, at: Rc, radius: f32, opacity: f32) -> Result<()> {
+        if !self.icons.contains_key(key) {
+            // only ever one cover at a time
+            self.icons.retain(|k, _| !k.starts_with("art-"));
+            let b = self.bitmap(icon.w, icon.h, &icon.px, D2D1_ALPHA_MODE_PREMULTIPLIED)?;
+            self.icons.insert(key.to_string(), b);
+        }
+        let (w, h) = (at.right - at.left, at.bottom - at.top);
+        let k = (w / icon.w as f32).max(h / icon.h as f32);
+        let m = Matrix3x2 {
+            M11: k,
+            M12: 0.0,
+            M21: 0.0,
+            M22: k,
+            M31: at.left + (w - icon.w as f32 * k) / 2.0,
+            M32: at.top + (h - icon.h as f32 * k) / 2.0,
+        };
+        unsafe {
+            let brush = self.rt.CreateBitmapBrush(&self.icons[key], None, None)?;
+            brush.SetTransform(&m);
+            brush.SetOpacity(opacity);
+            brush.SetExtendModeX(D2D1_EXTEND_MODE_CLAMP);
+            brush.SetExtendModeY(D2D1_EXTEND_MODE_CLAMP);
+            self.rt.FillRoundedRectangle(&rr(at, radius), &brush);
+        }
+        Ok(())
+    }
+
+    fn cover(&mut self, m: &Media, at: Rc, radius: f32, opacity: f32) -> Result<()> {
+        match &m.art {
+            Some(a) => self.picture(&m.key, a, at, radius, opacity),
+            None => {
+                let (a, b) = (accent_or(0.62, 0x909090), accent_or(0.34, 0x404040));
+                self.fill_grad(at, radius, &[(0.0, a, opacity), (1.0, b, opacity)])?;
+                self.text("\u{E8D6}", &self.glyph, at, 0xFFFFFF, 0.9 * opacity)
+            }
+        }
+    }
+
+    fn media_pill(&mut self, l: &TopLayout, m: &Media, v: &TopView) -> Result<()> {
+        let c = l.media();
+        let pill = Rc { top: 2.0, bottom: l.h - 3.0, ..c };
+        let round = (pill.bottom - pill.top) / 2.0;
+        self.fill_grad(pill, round, &[(0.0, 0x000000, 0.48), (1.0, 0x000000, 0.28)])?;
+        let shine = if v.hover == Some(Hit::Media) || v.card_open { 0.32 } else { 0.14 };
+        self.fill_grad(
+            Rc { bottom: pill.top + round, ..pill },
+            round / 2.0,
+            &[(0.0, 0xFFFFFF, shine), (1.0, 0xFFFFFF, 0.02)],
+        )?;
+        self.stroke(pill, round, accent_or(0.70, 0xFFFFFF), 0.45)?;
+        let n = round * 2.0 - 4.0;
+        self.cover(m, rc(pill.left + 2.0, pill.top + 2.0, n, n), n / 2.0, 1.0)?;
+        let words = if m.artist.is_empty() {
+            m.title.clone()
+        } else {
+            format!("{}  \u{2013}  {}", m.title, m.artist)
+        };
+        let text = Rc { left: pill.left + n + 10.0, right: pill.right - 38.0, ..pill };
+        self.text(&words, &self.label_left, text, 0xFFFFFF, if m.playing { 1.0 } else { 0.7 })?;
+        if !m.playing {
+            return self.text(
+                "\u{E769}",
+                &self.glyph,
+                Rc { left: pill.right - 32.0, right: pill.right - 8.0, ..pill },
+                0xFFFFFF,
+                0.7,
+            );
+        }
+        let b = self.solid(accent_or(0.84, 0xFFFFFF), 0.95)?;
+        let loud = media::peak().sqrt().clamp(0.0, 1.0);
+        for i in 0..4 {
+            let sway = 0.55 + 0.45 * (v.beat * (5.0 + i as f32 * 1.7) + i as f32 * 2.1).sin();
+            let h = 3.0 + (round * 2.0 - 9.0) * loud * sway;
+            let x = pill.right - 30.0 + i as f32 * 5.0;
+            let mid = (pill.top + pill.bottom) / 2.0;
+            unsafe { self.rt.FillRoundedRectangle(&rr(rc(x, mid - h / 2.0, 3.0, h), 1.5), &b) };
+        }
+        Ok(())
+    }
+
+    pub fn draw_card(
+        &mut self,
+        s: &Surface,
+        scale: f32,
+        back: Option<&Backdrop>,
+        m: &Media,
+        grow: f32,
+        hover: Option<Hit>,
+    ) -> Result<()> {
+        self.frame(s, scale, |r| {
+            let e = 1.0 - (1.0 - grow).powi(3);
+            let full = card_rect();
+            let mid = (full.left + full.right) / 2.0;
+            let half = (full.right - full.left) / 2.0 * (0.80 + 0.20 * e);
+            let now = Rc {
+                left: mid - half,
+                right: mid + half,
+                top: full.top,
+                bottom: full.top + (full.bottom - full.top) * (0.25 + 0.75 * e),
+            };
+            r.glass(now, 13.0, back, card_size())?;
+            let a = ((e - 0.45) / 0.55).clamp(0.0, 1.0); // contents fade in last
+            if a <= 0.0 {
+                return Ok(());
+            }
+            let art = art_rect();
+            r.cover(m, art, 8.0, a)?;
+            r.stroke(art, 8.0, 0x000000, 0.5 * a)?;
+            let x = art.right + 12.0;
+            let w = full.right - 12.0 - x;
+            r.text(&m.title, &r.title, rc(x, full.top + 8.0, w, 18.0), 0xFFFFFF, a)?;
+            r.text(&m.artist, &r.label_left, rc(x, full.top + 25.0, w, 17.0), 0xFFFFFF, 0.7 * a)?;
+
+            let play = if m.playing { "\u{E769}" } else { "\u{E768}" };
+            for (i, (glyph, h)) in
+                [("\u{E892}", Hit::Previous), (play, Hit::Play), ("\u{E893}", Hit::Next)]
+                    .into_iter()
+                    .enumerate()
+            {
+                let c = media_button(i);
+                let round = (c.right - c.left) / 2.0;
+                let on = hover == Some(h);
+                let (top, low) = if on { (0.62, 0.46) } else { (0.46, 0.34) };
+                r.fill_grad(
+                    c,
+                    round,
+                    &[
+                        (0.0, accent_or(top, 0x9A9A9A), 0.75 * a),
+                        (1.0, accent_or(low, 0x5A5A5A), 0.75 * a),
+                    ],
+                )?;
+                r.fill_grad(
+                    Rc {
+                        bottom: c.top + round,
+                        left: c.left + 3.0,
+                        right: c.right - 3.0,
+                        top: c.top + 1.0,
+                    },
+                    round - 3.0,
+                    &[(0.0, 0xFFFFFF, 0.55 * a), (1.0, 0xFFFFFF, 0.05 * a)],
+                )?;
+                r.stroke(c, round, 0x000000, 0.5 * a)?;
+                r.text(glyph, &r.glyph, c, 0xFFFFFF, a)?;
+            }
+
+            if m.length > 0.0 {
+                let t = seek_rect();
+                let (at, y) = (m.now(), (t.top + t.bottom) / 2.0);
+                let groove = rc(t.left, y - 2.5, t.right - t.left, 5.0);
+                r.fill_grad(groove, 2.5, &[(0.0, 0x000000, 0.6 * a), (1.0, 0x000000, 0.35 * a)])?;
+                let f = (at / m.length).clamp(0.0, 1.0);
+                let px = t.left + (t.right - t.left) * f;
+                r.fill_grad(
+                    Rc { right: px, ..groove },
+                    2.5,
+                    &[
+                        (0.0, accent_or(0.82, 0xFFFFFF), 0.95 * a),
+                        (1.0, accent_or(0.62, 0xB8B8B8), 0.85 * a),
+                    ],
+                )?;
+                let d = if hover == Some(Hit::Seek) { 5.5 } else { 4.0 };
+                let dot = D2D1_ELLIPSE { point: Vector2 { X: px, Y: y }, radiusX: d, radiusY: d };
+                unsafe { r.rt.FillEllipse(&dot, &r.solid(0xFFFFFF, a)?) };
+                r.text(
+                    &media::clock(at),
+                    &r.status,
+                    rc(t.left - 40.0, t.top, 34.0, 20.0),
+                    0xFFFFFF,
+                    0.75 * a,
+                )?;
+                r.text(
+                    &media::clock(m.length),
+                    &r.label_left,
+                    rc(t.right + 7.0, t.top, 38.0, 20.0),
+                    0xFFFFFF,
+                    0.75 * a,
+                )?;
+            }
+            Ok(())
+        })
+    }
+
+    pub fn draw_box(
+        &mut self,
+        s: &Surface,
+        scale: f32,
+        back: Option<&Backdrop>,
+        tray: &[TrayIcon],
+        hover: Option<Hit>,
+    ) -> Result<()> {
+        self.icons.retain(|k, _| !k.starts_with("tray-") || tray.iter().any(|t| &t.key == k));
+        self.frame(s, scale, |r| {
+            let (w, h) = box_size(tray.len());
+            r.glass(rc(pad, pad, w - pad * 2.0, h - pad * 2.0), corner_r, back, (w, h))?;
+            for (i, t) in tray.iter().enumerate() {
+                let c = box_cell(i);
+                if hover == Some(Hit::Tray(i)) {
+                    r.hover_light(inset(c, 2.0), 0.8)?;
+                }
+                let at =
+                    rc((c.left + c.right) / 2.0 - 8.0, (c.top + c.bottom) / 2.0 - 8.0, 16.0, 16.0);
+                r.draw_icon(&t.key, t.icon.as_deref(), at, 1.0)?;
+            }
+            let named = match hover {
+                Some(Hit::Tray(i)) => tray.get(i).map(|t| t.tip.as_str()),
+                _ => None,
+            };
+            let idle = if tray.is_empty() { "No tray icons yet" } else { "" };
+            r.text(named.unwrap_or(idle), &r.label, box_tip(tray.len()), 0xFFFFFF, 0.85)
+        })
+    }
+
+    fn note(&self, n: &Note, card: Rc) -> Result<()> {
+        let x = card.left + 12.0;
+        let w = card.right - card.left - 24.0;
+        self.text(&n.title, &self.title, rc(x, card.top + 6.0, w - 84.0, 16.0), 0xFFFFFF, 1.0)?;
+        self.text(
+            &n.app,
+            &self.status,
+            rc(x + w - 80.0, card.top + 6.0, 80.0, 16.0),
+            0xFFFFFF,
+            0.60,
+        )?;
+        self.text(&n.body, &self.body, rc(x, card.top + 23.0, w, 31.0), 0xFFFFFF, 0.85)
+    }
+
+    pub fn draw_toasts(
+        &mut self,
+        s: &Surface,
+        scale: f32,
+        back: Option<&Backdrop>,
+        notes: &[&Note],
+        hover: Option<Hit>,
+    ) -> Result<()> {
+        self.frame(s, scale, |r| {
+            for (i, n) in notes.iter().enumerate().take(max_toasts) {
+                let card = toast_rect(i);
+                r.glass(card, 9.0, back, toast_size())?;
+                if hover == Some(Hit::Toast(i)) {
+                    r.hover_light(inset(card, 2.0), 0.45)?;
+                }
+                r.note(n, card)?;
+            }
+            Ok(())
+        })
+    }
+
+    pub fn draw_panel(
+        &mut self,
+        s: &Surface,
+        scale: f32,
+        back: Option<&Backdrop>,
+        notes: &[Note],
+        empty: &str,
+        hover: Option<Hit>,
+    ) -> Result<()> {
+        self.frame(s, scale, |r| {
+            let (w, h) = panel_size();
+            let panel = rc(pad, pad, w - pad * 2.0, h - pad * 2.0);
+            r.glass(panel, corner_r, back, (w, h))?;
+            let extra = notes.len().saturating_sub(max_rows);
+            let head = if extra > 0 {
+                format!("Notifications  (+{extra} more)")
+            } else {
+                "Notifications".into()
+            };
+            r.text(&head, &r.title, rc(pad + 14.0, pad, 200.0, 32.0), 0xFFFFFF, 1.0)?;
+            if notes.is_empty() {
+                return r.text(empty, &r.label, panel, 0xFFFFFF, 0.75);
+            }
+            if hover == Some(Hit::Clear) {
+                r.hover_light(clear_rect(), 0.6)?;
+            }
+            r.text("Clear", &r.label, clear_rect(), 0xFFFFFF, 0.9)?;
+            for (i, n) in notes.iter().enumerate().take(max_rows) {
+                let row = row_rect(i);
+                if hover == Some(Hit::Row(i)) {
+                    r.hover_light(row, 0.6)?;
+                } else {
+                    r.fill_grad(row, 6.0, &[(0.0, 0x000000, 0.24), (1.0, 0x000000, 0.16)])?;
+                }
+                r.note(n, row)?;
+            }
+            Ok(())
+        })
+    }
+
+    fn paint(&mut self, back: Option<&Backdrop>, v: &View) -> Result<()> {
+        let panel = rc(pad, pad, win_w, win_h);
+
+        self.glass(panel, corner_r, back, (win_w + pad * 2.0, win_h + pad * 2.0))?;
+        self.paint_search(v)?;
+        self.paint_cells(v)
+    }
+
+    fn paint_search(&self, v: &View) -> Result<()> {
+        let r = search_rect();
+        self.fill_grad(
+            r,
+            7.0,
+            &[(0.0, 0x000000, 0.50), (0.2, 0x000000, 0.34), (1.0, 0x000000, 0.28)],
+        )?;
+        self.stroke(shift(r, 0.0, 1.0), 7.0, 0xFFFFFF, 0.14)?;
+        self.stroke(r, 7.0, 0x000000, 0.45)?;
+        self.text(
+            "\u{E721}",
+            &self.glyph,
+            rc(r.left + 3.0, r.top, 24.0, r.bottom - r.top),
+            0xFFFFFF,
+            0.75,
+        )?;
+        let t = rc(r.left + 29.0, r.top, 170.0, r.bottom - r.top);
+        if v.query.is_empty() {
+            self.text("Search", &self.search, t, 0xFFFFFF, 0.50)?;
+        } else {
+            let chars: Vec<char> = v.query.chars().collect();
+            let tail: String = chars[chars.len().saturating_sub(22)..].iter().collect();
+            self.text(&format!("{tail}|"), &self.search, t, 0xFFFFFF, 1.0)?;
+        }
+        let name = Rc { left: t.right + 6.0, right: r.right - 9.0, ..r };
+        self.text(v.status, &self.status, name, 0xFFFFFF, 0.80)
+    }
+
+    fn paint_cells(&mut self, v: &View) -> Result<()> {
+        if v.cells.is_empty() {
+            let msg = if v.loading { "Loading your apps..." } else { "No apps match" };
+            return self.text(msg, &self.label, rc(pad, grid_y, win_w, cell_h), 0xFFFFFF, 0.8);
+        }
+        if v.selected_slot.is_some() {
+            let tile = inset(shift(cell_rect(0), v.glide * cell_w, 0.0), 1.5);
+            if let (Some(a), Some(b)) = (accent(0.62), accent(0.46)) {
+                self.fill_grad(tile, 7.0, &[(0.0, a, 0.50), (1.0, b, 0.50)])?;
+            }
+            self.fill_grad(
+                tile,
+                7.0,
+                &[
+                    (0.0, 0xFFFFFF, 0.42),
+                    (0.49, 0xFFFFFF, 0.20),
+                    (0.51, 0xFFFFFF, 0.12),
+                    (1.0, 0xFFFFFF, 0.26),
+                ],
+            )?;
+            self.stroke(inset(tile, 1.0), 6.0, 0xFFFFFF, 0.28)?;
+            self.stroke(tile, 7.0, 0x000000, 0.45)?;
+        }
+        for (slot, (id, icon)) in v.cells.iter().enumerate() {
+            let cell = cell_rect(slot);
+            let n = if v.selected_slot == Some(slot) { icon_size * 1.08 } else { icon_size };
+            let at = rc(cell.left + (cell_w - n) / 2.0, cell.top + (cell_h - n) / 2.0, n, n);
+            if let Some(icon) = icon {
+                if !self.icons.contains_key(*id) {
+                    let b = self.bitmap(icon.w, icon.h, &icon.px, D2D1_ALPHA_MODE_PREMULTIPLIED)?;
+                    self.icons.insert(id.to_string(), b);
+                }
+                let b = &self.icons[*id];
+                unsafe {
+                    self.rt.DrawBitmap(
+                        b,
+                        Some(&at),
+                        1.0,
+                        D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                        None,
+                    )
+                };
+            } else {
+                self.fill_grad(at, 8.0, &[(0.0, 0xFFFFFF, 0.5), (1.0, 0xFFFFFF, 0.15)])?;
+            }
+        }
+        Ok(())
+    }
+}
