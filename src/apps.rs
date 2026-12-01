@@ -153,6 +153,12 @@ pub fn open(target: &str) -> bool {
     r.0 as isize > 32
 }
 
+pub fn open_with(exe: &str, path: &str) -> bool {
+    let (exe, path) = (HSTRING::from(exe), HSTRING::from(format!("\"{path}\"")));
+    let r = unsafe { ShellExecuteW(None, w!("open"), &exe, &path, None, SW_SHOWNORMAL) };
+    r.0 as isize > 32
+}
+
 pub fn launch(id: &str) -> bool {
     open(&format!("shell:AppsFolder\\{id}"))
 }

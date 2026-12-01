@@ -1,20 +1,24 @@
+use crate::anim;
 use crate::apps::Icon;
 use crate::color::{accent, accent_or, tinted};
 use crate::desk::{
     art_rect, back_rect, box_cell, box_size, box_tip, card_rect, card_size, chevron_rect,
-    clear_rect, collar, flip_rect, graph_rect, item_rect, items_visible, max_rows, max_toasts,
-    media_button, more_rect, note_rect, panel_size, pearl_head, pearl_window, pearl_x, power_rect,
-    powers, row_rect, seek_rect, settings_size, slider_icon, slider_track, toast_rect, toast_size,
-    tool_rect, tools, BarLayout, Hit, TopLayout,
+    clear_rect, collar, flip_rect, flips, graph_rect, item_rect, items_visible, max_rows,
+    max_toasts, media_button, more_rect, note_rect, panel_h, panel_size, pearl_head, pearl_window,
+    pearl_x, power_rect, powers, row_rect, seek_rect, settings_size, slider_icon, slider_row,
+    slider_track, sliders, toast_rect, toast_size, tool_rect, tools, BarLayout, Hit, TopLayout,
 };
 use crate::feed::{Note, Snap};
 use crate::links::{max_points, rate, Info, Page};
 use crate::media::{self, Media};
+use crate::mixer::Sound;
 use crate::pins::{self, Pin};
-use crate::settings::{self, max_sliders, slider_glyphs, slider_names, toggle_look};
+use crate::settings::{self, slider_glyphs, slider_names, toggle_look};
+use crate::thumbs::{self, Thumbs};
 use crate::tray::TrayIcon;
 use crate::zoom;
 use std::collections::HashMap;
+use std::time::Instant;
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::Common::*;
@@ -68,6 +72,12 @@ pub struct BarView<'a> {
     pub held: Option<&'a str>,
     pub hover: Option<Hit>,
     pub slots: &'a HashMap<String, (f32, f32)>,
+    // windows asking for attention, and since when
+    pub calls: &'a HashMap<isize, Instant>,
+    pub progress: &'a HashMap<isize, (u32, f32)>,
+    pub sounds: &'a [Sound],
+    // shown instead of the hovered icon's title
+    pub say: Option<&'a str>,
 }
 
 pub struct TopView<'a> {
@@ -100,6 +110,16 @@ pub struct Backdrop {
 }
 
 impl Backdrop {
+    // the part between two columns
+    pub fn part(&self, x: u32, w: u32) -> Backdrop {
+        let w = w.clamp(1, self.w);
+        let x = x.min(self.w - w);
+        let rows = self.px.chunks_exact(self.w as usize * 4);
+        let cut = (x as usize * 4)..((x + w) as usize * 4);
+        let px = rows.flat_map(|r| r[cut.clone()].to_vec()).collect();
+        Backdrop { w, h: self.h, px }
+    }
+
     pub fn blur(&mut self) {
         let (w, h) = (self.w as usize, self.h as usize);
         for _ in 0..3 {
@@ -212,6 +232,7 @@ pub struct Renderer {
     body: IDWriteTextFormat,
     label_left: IDWriteTextFormat,
     clock: IDWriteTextFormat,
+    tiny: IDWriteTextFormat,
     icons: HashMap<String, ID2D1Bitmap>,
     pub glow: f32,
 }
@@ -219,6 +240,17 @@ pub struct Renderer {
 // the wallpaper's color laid over the gray glass. Dark enough for white text
 fn wash() -> Option<[(f32, u32, f32); 2]> {
     Some([(0.0, accent(0.42)?, 0.42), (1.0, accent(0.30)?, 0.36)])
+}
+
+// pulses for a while, then stays lit
+pub const call_pulse: f32 = 8.0;
+
+fn call_light(since: Instant) -> f32 {
+    let t = since.elapsed().as_secs_f32();
+    if t > call_pulse || !anim::enabled() {
+        return 0.8;
+    }
+    0.6 - 0.4 * (t * 4.0).cos()
 }
 
 fn col(rgb: u32, a: f32) -> D2D1_COLOR_F {
@@ -234,7 +266,7 @@ fn rr(r: Rc, radius: f32) -> D2D1_ROUNDED_RECT {
     D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius }
 }
 
-fn inset(r: Rc, d: f32) -> Rc {
+pub fn inset(r: Rc, d: f32) -> Rc {
     Rc { left: r.left + d, top: r.top + d, right: r.right - d, bottom: r.bottom - d }
 }
 
@@ -291,6 +323,7 @@ impl Renderer {
                 label: make(ui, 12.0, DWRITE_TEXT_ALIGNMENT_CENTER)?,
                 status: make(ui, 11.0, DWRITE_TEXT_ALIGNMENT_TRAILING)?,
                 glyph: make(w!("Segoe MDL2 Assets"), 12.0, DWRITE_TEXT_ALIGNMENT_CENTER)?,
+                tiny: make(w!("Segoe MDL2 Assets"), 8.0, DWRITE_TEXT_ALIGNMENT_CENTER)?,
                 icons: HashMap::new(),
                 glow: 1.0,
             })
@@ -505,6 +538,34 @@ impl Renderer {
         Ok(())
     }
 
+    // a colored light behind an icon
+    fn lamp(&self, tile: Rc, rgb: u32, k: f32) -> Result<()> {
+        self.fill_grad(tile, 6.0, &[(0.0, rgb, 0.30 * k), (1.0, rgb, 0.75 * k)])?;
+        self.fill_grad(
+            Rc { bottom: (tile.top + tile.bottom) / 2.0, ..tile },
+            6.0,
+            &[(0.0, 0xFFFFFF, 0.40 * k), (1.0, 0xFFFFFF, 0.10 * k)],
+        )?;
+        self.stroke(inset(tile, 1.0), 5.0, 0xFFFFFF, 0.28 * k)?;
+        self.stroke(tile, 6.0, 0x000000, 0.45 * k)
+    }
+
+    fn progress_light(&self, tile: Rc, state: u32, value: f32) -> Result<()> {
+        // indeterminate has no amount, so it's a faint full one
+        let (rgb, part, k) = match state {
+            1 => (accent_or(0.62, 0xFFFFFF), 1.0, 0.45),
+            4 => (0xE0523F, value, 1.0),
+            8 => (0xE6B422, value, 1.0),
+            _ => (accent_or(0.62, 0xFFFFFF), value, 1.0),
+        };
+        self.fill_grad(tile, 6.0, &[(0.0, 0x000000, 0.35), (1.0, 0x000000, 0.20)])?;
+        let full = Rc { right: tile.left + (tile.right - tile.left) * part, ..tile };
+        unsafe { self.rt.PushAxisAlignedClip(&full, D2D1_ANTIALIAS_MODE_ALIASED) };
+        let lit = self.lamp(tile, rgb, k);
+        unsafe { self.rt.PopAxisAlignedClip() };
+        lit
+    }
+
     pub fn draw_bar(
         &mut self,
         s: &Surface,
@@ -547,6 +608,14 @@ impl Renderer {
                 let running = !item.wins.is_empty();
                 let active = item.wins.iter().any(|w| w.hwnd == v.snap.active);
                 let minimized = item.wins.iter().all(|w| w.minimized);
+                let step = item.wins.iter().find_map(|w| v.progress.get(&w.hwnd));
+                if let Some(&(state, value)) = step {
+                    r.progress_light(square(c), state, value)?;
+                }
+                let call = item.wins.iter().filter_map(|w| v.calls.get(&w.hwnd)).max();
+                if let Some(&since) = call {
+                    r.lamp(square(c), 0xFFA931, call_light(since))?;
+                }
                 if active || v.hover == Some(Hit::Win(i)) {
                     r.highlight(square(c), if active { 1.0 } else { 0.45 * r.glow })?;
                 }
@@ -563,6 +632,14 @@ impl Renderer {
                 };
                 let (key, icon) = item.picture();
                 r.draw_icon(key, icon, at, fade * pop)?;
+                let heard = |s: &&Sound| item.wins.iter().any(|w| s.is_from(w));
+                let loud = v.sounds.iter().filter(|s| s.playing || s.muted).find(heard);
+                if let Some(s) = loud {
+                    let glyph = if s.muted { "\u{E74F}" } else { "\u{E767}" };
+                    let spot = rc(c.right - 15.0, 2.5, 13.0, 13.0);
+                    r.fill_grad(spot, 6.5, &[(0.0, 0x000000, 0.65), (1.0, 0x000000, 0.65)])?;
+                    r.text(glyph, &r.tiny, spot, 0xFFFFFF, pop)?;
+                }
 
                 // Underneath: a line for the app in use, dots for running apps (one per
                 // window, up to three; dim when all are minimized), nothing when closed.
@@ -588,7 +665,7 @@ impl Renderer {
                 if let Some(item) = items.get(i) {
                     let x = l.win(items.len().min(l.max_wins())).left + 8.0;
                     let room = l.w - 10.0 - x;
-                    let text = item.title();
+                    let text = v.say.map_or_else(|| item.title(), str::to_string);
                     if room > 60.0 {
                         r.text(&text, &r.search, rc(x, 0.0, room, l.h), 0xFFFFFF, 0.85)?;
                     }
@@ -889,25 +966,44 @@ impl Renderer {
         })
     }
 
+    fn page_head(&self, page: Page, hover: Option<Hit>) -> Result<()> {
+        let b = back_rect();
+        let mut more = "In Windows";
+        if page == Page::Main {
+            more = "All settings";
+            self.text(page.title(), &self.title, Rc { left: b.left + 8.0, ..b }, 0xFFFFFF, 1.0)?;
+        } else {
+            if hover == Some(Hit::Back) {
+                self.hover_light(b, 0.6)?;
+            }
+            self.text("\u{E76B}", &self.glyph, Rc { right: b.left + 24.0, ..b }, 0xFFFFFF, 0.95)?;
+            self.text(page.title(), &self.title, Rc { left: b.left + 26.0, ..b }, 0xFFFFFF, 1.0)?;
+        }
+        if hover == Some(Hit::More) {
+            self.hover_light(more_rect(), 0.6)?;
+        }
+        self.text(more, &self.label, more_rect(), 0xFFFFFF, 0.85)
+    }
+
     pub fn draw_settings(
         &mut self,
         s: &Surface,
         scale: f32,
         back: Option<&Backdrop>,
+        page: Page,
         v: &settings::State,
         hover: Option<Hit>,
     ) -> Result<()> {
         self.frame(s, scale, |r| {
             let (w, h) = settings_size();
-            let panel = rc(pad, pad, w - pad * 2.0, h - pad * 2.0);
-            r.glass(panel, corner_r, back, (w, h))?;
-            r.text("Settings", &r.title, rc(pad + 14.0, pad, 120.0, 32.0), 0xFFFFFF, 1.0)?;
-            if hover == Some(Hit::More) {
-                r.hover_light(more_rect(), 0.6)?;
-            }
-            r.text("All settings", &r.label, more_rect(), 0xFFFFFF, 0.85)?;
+            r.glass(rc(pad, pad, w - pad * 2.0, panel_h(page)), corner_r, back, (w, h))?;
+            r.page_head(page, hover)?;
 
-            for i in 0..max_sliders {
+            for i in sliders(page) {
+                if page == Page::Options {
+                    let name = rc(pad + 14.0, slider_row(i) - 14.0, 200.0, 18.0);
+                    r.text(slider_names[i], &r.label_left, name, 0xFFFFFF, 0.8)?;
+                }
                 let (icon, t) = (slider_icon(i), slider_track(i));
                 let y = (t.top + t.bottom) / 2.0;
                 let muted = i == settings::VOLUME && v.muted;
@@ -970,7 +1066,8 @@ impl Renderer {
                 r.text(&pct, &r.label, rc(t.right + 4.0, t.top, 40.0, 32.0), 0xFFFFFF, 0.85)?;
             }
 
-            for (i, (glyph, label)) in toggle_look.iter().enumerate() {
+            for &i in flips(page) {
+                let (glyph, label) = toggle_look[i];
                 let c = flip_rect(i);
                 let on = v.toggles[i] == Some(true);
                 r.fill_grad(c, 6.0, &[(0.0, 0x000000, 0.26), (1.0, 0x000000, 0.16)])?;
@@ -1017,22 +1114,18 @@ impl Renderer {
                 }
             }
 
-            for (i, page) in tools.iter().enumerate() {
+            if page == Page::Options {
+                return Ok(());
+            }
+            let looks = ["\u{E968}", "\u{E9D9}", "\u{E713}"];
+            for (i, (page, glyph)) in tools.into_iter().zip(looks).enumerate() {
                 let c = tool_rect(i);
                 r.fill_grad(c, 6.0, &[(0.0, 0x000000, 0.26), (1.0, 0x000000, 0.16)])?;
-                if hover == Some(Hit::Goto(*page)) {
+                if hover == Some(Hit::Goto(page)) {
                     r.hover_light(c, 0.6)?;
                 }
-                let glyph = if *page == Page::Network { "\u{E968}" } else { "\u{E9D9}" };
-                r.text(glyph, &r.glyph, rc(c.left + 4.0, c.top, 26.0, 30.0), 0xFFFFFF, 0.95)?;
-                r.text(
-                    page.title(),
-                    &r.search,
-                    rc(c.left + 34.0, c.top, 80.0, 30.0),
-                    0xFFFFFF,
-                    0.95,
-                )?;
-                r.text("\u{E76C}", &r.glyph, Rc { left: c.right - 28.0, ..c }, 0xFFFFFF, 0.9)?;
+                r.text(glyph, &r.glyph, Rc { bottom: c.top + 27.0, ..c }, 0xFFFFFF, 0.95)?;
+                r.text(page.title(), &r.label, Rc { top: c.top + 22.0, ..c }, 0xFFFFFF, 0.95)?;
             }
 
             for (i, label) in powers.iter().enumerate() {
@@ -1066,18 +1159,9 @@ impl Renderer {
     ) -> Result<()> {
         self.frame(s, scale, |r| {
             let (w, h) = settings_size();
-            let panel = rc(pad, pad, w - pad * 2.0, h - pad * 2.0);
+            let panel = rc(pad, pad, w - pad * 2.0, panel_h(v.page));
             r.glass(panel, corner_r, back, (w, h))?;
-            let b = back_rect();
-            if v.hover == Some(Hit::Back) {
-                r.hover_light(b, 0.6)?;
-            }
-            r.text("\u{E76B}", &r.glyph, Rc { right: b.left + 24.0, ..b }, 0xFFFFFF, 0.95)?;
-            r.text(v.page.title(), &r.title, Rc { left: b.left + 26.0, ..b }, 0xFFFFFF, 1.0)?;
-            if v.hover == Some(Hit::More) {
-                r.hover_light(more_rect(), 0.6)?;
-            }
-            r.text("In Windows", &r.label, more_rect(), 0xFFFFFF, 0.85)?;
+            r.page_head(v.page, v.hover)?;
             if v.page == Page::Network {
                 r.graph(v.info)?;
             }
@@ -1416,6 +1500,50 @@ impl Renderer {
             };
             let idle = if tray.is_empty() { "No tray icons yet" } else { "" };
             r.text(named.unwrap_or(idle), &r.label, box_tip(tray.len()), 0xFFFFFF, 0.85)
+        })
+    }
+
+    pub fn draw_thumbs(
+        &mut self,
+        s: &Surface,
+        scale: f32,
+        back: Option<&Backdrop>,
+        t: &Thumbs,
+        active: isize,
+        hover: Option<Hit>,
+    ) -> Result<()> {
+        self.frame(s, scale, |r| {
+            let (w, h) = t.size();
+            r.glass(rc(pad, pad, w - pad * 2.0, h - pad * 2.0), corner_r, back, (w, h))?;
+            for (i, win) in t.wins.iter().enumerate() {
+                let c = thumbs::card(i, t.wide);
+                let over_close = hover == Some(Hit::ThumbClose(i));
+                let over = over_close || hover == Some(Hit::Thumb(i));
+                if over {
+                    r.hover_light(inset(c, 2.0), 0.8)?;
+                } else if win.hwnd == active {
+                    r.highlight(inset(c, 2.0), 0.4)?;
+                }
+                let icon = rc(c.left + 9.0, c.top + 6.0, 16.0, 16.0);
+                r.draw_icon(&win.key, win.icon.as_deref(), icon, 1.0)?;
+                let name = thumbs::title(i, t.wide);
+                r.text(&win.title, &r.label_left, name, 0xFFFFFF, 0.95)?;
+                if over {
+                    let x = thumbs::close(i, t.wide);
+                    if over_close {
+                        r.lamp(inset(x, 3.0), 0xE0523F, 1.0)?;
+                    }
+                    r.text("\u{E8BB}", &r.tiny, x, 0xFFFFFF, 0.9)?;
+                }
+                let p = thumbs::picture(i, t.wide);
+                if win.minimized {
+                    r.fill_grad(p, 5.0, &[(0.0, 0x000000, 0.30), (1.0, 0x000000, 0.18)])?;
+                    let n = 40.0;
+                    let at = rc((p.left + p.right - n) / 2.0, (p.top + p.bottom - n) / 2.0, n, n);
+                    r.draw_icon(&win.key, win.icon.as_deref(), at, 0.7)?;
+                }
+            }
+            Ok(())
         })
     }
 

@@ -4,9 +4,12 @@
 // hidden one in front of Explorer's, note the icons, and pass every message on
 // to Explorer, so its own tray keeps working. If Glint exits, the window goes
 // away and apps talk to Explorer directly again.
+//
+// Progress bars on taskbar icons arrive the same way, through another window that
+// apps find by a property on the first one.
 
 use crate::apps::{self, Icon};
-use crate::feed::{Feed, WM_FEED};
+use crate::feed::{Feed, Step, WM_FEED};
 use crate::taskbar;
 use std::cell::RefCell;
 use std::sync::mpsc::Sender;
@@ -20,6 +23,10 @@ use windows::Win32::UI::Shell::{SHAllocShared, SHFreeShared, SHLockShared, SHUnl
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 const cls: PCWSTR = w!("Shell_TrayWnd");
+const list_cls: PCWSTR = w!("GlintTaskList");
+const list_prop: PCWSTR = w!("TaskbandHWND");
+const WM_PROGRESS_VALUE: u32 = WM_USER + 64;
+const WM_PROGRESS_STATE: u32 = WM_USER + 65;
 const magic: u32 = 0x3475_3423;
 
 #[derive(Clone, PartialEq)]
@@ -92,6 +99,8 @@ struct Tray {
     tx: Sender<Feed>,
     target: isize,
     me: HWND,
+    // the last progress passed on, so repeats aren't
+    percent: (isize, usize),
 }
 
 thread_local! {
@@ -157,7 +166,24 @@ impl Tray {
 
     fn publish(&self) {
         let list = self.icons.iter().filter(|i| !i.hidden && i.icon.is_some()).cloned().collect();
-        let _ = self.tx.send(Feed::Tray(list));
+        self.send(Feed::Tray(list));
+    }
+
+    fn progress(&mut self, hwnd: isize, msg: u32, v: usize) {
+        if msg == WM_PROGRESS_STATE {
+            self.percent = (0, 0);
+            return self.send(Feed::Progress(hwnd, Step::State(v as u32)));
+        }
+        // it goes up to 0xFFFE
+        let percent = (hwnd, (v.min(0xFFFE) * 100) / 0xFFFE);
+        if percent != self.percent {
+            self.percent = percent;
+            self.send(Feed::Progress(hwnd, Step::Value(percent.1 as f32 / 100.0)));
+        }
+    }
+
+    fn send(&self, f: Feed) {
+        let _ = self.tx.send(f);
         unsafe {
             let _ = PostMessageW(Some(HWND(self.target as *mut _)), WM_FEED, WPARAM(0), LPARAM(0));
         }
@@ -177,13 +203,26 @@ fn handle(h: u32) -> HWND {
 }
 
 fn forward(msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    taskbar::tray().map_or(LRESULT(0), |t| pass_on(t, msg, wp, lp))
+}
+
+fn pass_on(to: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let mut r = 0usize;
-    if let Some(t) = taskbar::tray() {
-        unsafe {
-            SendMessageTimeoutW(t, msg, wp, lp, SMTO_ABORTIFHUNG, 2000, Some(&mut r));
-        }
+    unsafe {
+        SendMessageTimeoutW(to, msg, wp, lp, SMTO_ABORTIFHUNG, 2000, Some(&mut r));
     }
     LRESULT(r as isize)
+}
+
+unsafe extern "system" fn list_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if !(WM_USER..0xC000).contains(&msg) {
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+    if matches!(msg, WM_PROGRESS_VALUE | WM_PROGRESS_STATE) {
+        with(|t| t.progress(wp.0 as isize, msg, lp.0 as usize));
+    }
+    let theirs = taskbar::tray().map(|t| GetPropW(t, list_prop)).filter(|h| !h.is_invalid());
+    theirs.map_or(LRESULT(0), |h| pass_on(HWND(h.0), msg, wp, lp))
 }
 
 // Screen-edge requests (SHAppBarMessage) answer through memory shared with the
@@ -320,7 +359,25 @@ unsafe fn host(tx: Sender<Feed>, target: isize) -> Result<()> {
         Some(instance),
         None,
     )?;
-    TRAY.with(|t| *t.borrow_mut() = Some(Tray { icons: Vec::new(), revision: 0, tx, target, me }));
+    let class = WNDCLASSW { lpfnWndProc: Some(list_proc), lpszClassName: list_cls, ..class };
+    RegisterClassW(&class);
+    let list = CreateWindowExW(
+        WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+        list_cls,
+        w!(""),
+        WS_POPUP,
+        0,
+        0,
+        0,
+        0,
+        None,
+        None,
+        Some(instance),
+        None,
+    )?;
+    SetPropW(me, list_prop, Some(HANDLE(list.0)))?;
+    let tray = Tray { icons: Vec::new(), revision: 0, tx, target, me, percent: (0, 0) };
+    TRAY.with(|t| *t.borrow_mut() = Some(tray));
     let keep = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
     let _ = SetWindowPos(me, Some(HWND_TOPMOST), 0, 0, 0, 0, keep);
     SetTimer(Some(me), 1, 500, None);
@@ -400,7 +457,28 @@ mod tests {
 
     fn tray() -> Tray {
         let (tx, _) = std::sync::mpsc::channel();
-        Tray { icons: Vec::new(), revision: 0, tx, target: 0, me: HWND::default() }
+        let me = HWND::default();
+        Tray { icons: Vec::new(), revision: 0, tx, target: 0, me, percent: (0, 0) }
+    }
+
+    #[test]
+    fn progress_is_passed_on_once_per_percent() {
+        let mut t = tray();
+        let (tx, rx) = std::sync::mpsc::channel();
+        t.tx = tx;
+        for v in [0x4000, 0x4001, 0xFFFE] {
+            t.progress(5, WM_PROGRESS_VALUE, v);
+        }
+        t.progress(5, WM_PROGRESS_STATE, 4);
+        let got: Vec<_> = rx
+            .try_iter()
+            .map(|f| match f {
+                Feed::Progress(5, Step::Value(v)) => v,
+                Feed::Progress(5, Step::State(s)) => s as f32,
+                _ => -1.0,
+            })
+            .collect();
+        assert_eq!(got, [0.25, 1.0, 4.0]);
     }
 
     #[test]

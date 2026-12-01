@@ -27,6 +27,7 @@ pub const max_points: usize = 60;
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Page {
     Main,
+    Options,
     Wifi,
     Bluetooth,
     Network,
@@ -37,6 +38,7 @@ impl Page {
     pub fn title(self) -> &'static str {
         match self {
             Page::Main => "Settings",
+            Page::Options => "Options",
             Page::Wifi => "Wi-Fi",
             Page::Bluetooth => "Bluetooth",
             Page::Network => "Network",
@@ -46,7 +48,7 @@ impl Page {
 
     pub fn uri(self) -> &'static str {
         match self {
-            Page::Main => "ms-settings:",
+            Page::Main | Page::Options => "ms-settings:",
             Page::Wifi => "ms-settings:network-wifi",
             Page::Bluetooth => "ms-settings:bluetooth",
             Page::Network => "ms-settings:network-status",
@@ -562,7 +564,7 @@ pub fn watch(tx: Sender<Feed>, target: isize) -> Sender<Ask> {
         loop {
             // sleep until asked while no page needs info
             let wait = match page {
-                Page::Main => Duration::from_secs(3600),
+                Page::Main | Page::Options => Duration::from_secs(3600),
                 Page::Network | Page::System => Duration::from_millis(1000),
                 _ => Duration::from_millis(2500),
             };
@@ -598,7 +600,7 @@ pub fn watch(tx: Sender<Feed>, target: isize) -> Sender<Ask> {
                 Err(RecvTimeoutError::Disconnected) => return,
             }
             let mut info = match page {
-                Page::Main => continue,
+                Page::Main | Page::Options => continue,
                 Page::Wifi => wifi(),
                 Page::Bluetooth => bluetooth(),
                 Page::System => system(&mut cpu),

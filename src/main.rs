@@ -10,14 +10,17 @@ mod feed;
 mod hook;
 mod links;
 mod media;
+mod mixer;
 mod pins;
 #[cfg(debug_assertions)]
 mod preview;
+mod recent;
 mod render;
 mod search;
 mod settings;
 mod sound;
 mod taskbar;
+mod thumbs;
 mod tray;
 mod zoom;
 
@@ -430,7 +433,8 @@ fn menu(hwnd: HWND, items: &[(usize, PCWSTR)]) -> usize {
     unsafe {
         let Ok(m) = CreatePopupMenu() else { return 0 };
         for (id, text) in items {
-            let _ = AppendMenuW(m, MF_STRING, *id, *text);
+            let kind = if text.is_null() { MF_SEPARATOR } else { MF_STRING };
+            let _ = AppendMenuW(m, kind, *id, *text);
         }
         let mut p = POINT::default();
         let _ = GetCursorPos(&mut p);

@@ -73,6 +73,14 @@ pub enum Feed {
     Page(crate::links::Page, crate::links::Info),
     Media(Option<crate::media::Media>),
     Pins(Vec<crate::pins::Pin>, Vec<String>),
+    Sounds(Vec<crate::mixer::Sound>),
+    Progress(isize, Step),
+}
+
+// what an app says about its progress bar on the taskbar
+pub enum Step {
+    State(u32),
+    Value(f32),
 }
 
 fn class_of(h: HWND) -> String {
@@ -176,7 +184,7 @@ fn window_icon(h: HWND, pid: u32) -> Option<Icon> {
     exe_path(pid).and_then(|p| apps::icon_for(&p))
 }
 
-fn process_aumid(pid: u32) -> Option<String> {
+pub fn process_aumid(pid: u32) -> Option<String> {
     unsafe {
         let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
         let mut b = [0u16; 256];

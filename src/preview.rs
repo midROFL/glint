@@ -4,9 +4,9 @@
 //   glint --preview-desk <folder>
 
 use crate::render::*;
-use crate::{apps, color, desk, feed, links, media, pins, settings, zoom};
+use crate::{apps, color, desk, feed, links, media, mixer, pins, settings, thumbs, zoom};
 use std::collections::HashMap;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
@@ -108,6 +108,21 @@ pub fn desktop(dir: &str) -> Result<()> {
     let clock = desk::clock_text();
     let slots = HashMap::new();
     let pinned = pins::read();
+    let nth = |n: usize| snap.wins.get(n).map_or(0, |w| w.hwnd);
+    let calls = HashMap::from([(nth(1), Instant::now() - Duration::from_secs(60))]);
+    let progress = HashMap::from([(nth(2), (2, 0.6)), (nth(3), (4, 0.4))]);
+    let sounds: Vec<mixer::Sound> = snap
+        .wins
+        .iter()
+        .take(2)
+        .enumerate()
+        .map(|(i, w)| mixer::Sound {
+            exe: w.exe.clone(),
+            muted: i == 1,
+            playing: true,
+            ..Default::default()
+        })
+        .collect();
     let s = size((l.w, l.h))?;
     let v = BarView {
         snap: &snap,
@@ -116,6 +131,10 @@ pub fn desktop(dir: &str) -> Result<()> {
         held: None,
         hover: Some(desk::Hit::Win(1)),
         slots: &slots,
+        calls: &calls,
+        progress: &progress,
+        sounds: &sounds,
+        say: None,
     };
     r.draw_bar(&s, k, Some(&b), &l, &v)?;
     write_bmp(&format!("{dir}/bar.bmp"), &s, &px, w, h)?;
@@ -125,6 +144,14 @@ pub fn desktop(dir: &str) -> Result<()> {
     let s = Surface::new(mon.right - mon.left, 34)?;
     r.draw_bar(&s, 1.0, real.as_ref(), &l2, &v)?;
     write_bmp(&format!("{dir}/bar2.bmp"), &s, &px, w, h)?;
+    for (name, n) in [("thumbs", 3), ("thumbs_one", 1)] {
+        let mut wins: Vec<feed::Win> = snap.wins.iter().take(n).cloned().collect();
+        wins[n - 1].minimized = true;
+        let t = thumbs::Thumbs::new(String::new(), wins, 900.0, None);
+        let s = size(t.size())?;
+        r.draw_thumbs(&s, k, Some(&b), &t, snap.active, Some(desk::Hit::ThumbClose(n / 2)))?;
+        write_bmp(&format!("{dir}/{name}.bmp"), &s, &px, w, h)?;
+    }
     let s = size(desk::toast_size())?;
     r.draw_toasts(&s, k, Some(&b), &refs, Some(desk::Hit::Toast(0)))?;
     write_bmp(&format!("{dir}/toast.bmp"), &s, &px, w, h)?;
@@ -184,9 +211,11 @@ pub fn desktop(dir: &str) -> Result<()> {
             Some(true),
         ],
     };
-    let s = size(desk::settings_size())?;
-    r.draw_settings(&s, k, Some(&b), &sample, Some(desk::Hit::Flip(1)))?;
-    write_bmp(&format!("{dir}/settings.bmp"), &s, &px, w, h)?;
+    for page in [links::Page::Main, links::Page::Options] {
+        let s = size(desk::settings_size())?;
+        r.draw_settings(&s, k, Some(&b), page, &sample, Some(desk::Hit::Flip(1)))?;
+        write_bmp(&format!("{dir}/settings_{}.bmp", page.title()), &s, &px, w, h)?;
+    }
     for (name, hover, height) in
         [("pearl", false, 34.0), ("pearl_hover", true, 34.0), ("pearl_tall", false, 48.0)]
     {
@@ -204,6 +233,10 @@ pub fn desktop(dir: &str) -> Result<()> {
                 held: None,
                 hover: None,
                 slots: &HashMap::new(),
+                calls: &HashMap::new(),
+                progress: &HashMap::new(),
+                sounds: &[],
+                say: None,
             },
         )?;
         let pearl = size(desk::pearl_window(&l).0)?;

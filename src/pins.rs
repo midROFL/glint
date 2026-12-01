@@ -23,7 +23,7 @@ pub struct Pin {
     // cache key for the picture, and the pin's identity
     pub key: String,
     pub icon: Option<Arc<Icon>>,
-    aumid: String,
+    pub aumid: String,
     exe: String,
 }
 
