@@ -2,6 +2,7 @@
 
 use crate::feed::{exe_path, Feed, WM_FEED};
 use std::collections::HashMap;
+use std::ffi::c_void;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
@@ -9,6 +10,9 @@ use windows::core::*;
 use windows::Devices::Bluetooth::{BluetoothConnectionStatus, BluetoothDevice, BluetoothLEDevice};
 use windows::Devices::Enumeration::DeviceInformation;
 use windows::Win32::Devices::Bluetooth::*;
+use windows::Win32::Devices::DeviceAndDriverInstallation::*;
+use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
+use windows::Win32::Devices::Properties::DEVPROPTYPE;
 use windows::Win32::Foundation::*;
 use windows::Win32::Media::Audio::*;
 use windows::Win32::Media::KernelStreaming::*;
@@ -16,6 +20,7 @@ use windows::Win32::NetworkManagement::IpHelper::*;
 use windows::Win32::NetworkManagement::WiFi::*;
 use windows::Win32::Networking::WinSock::{AF_INET, AF_INET6};
 use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
 use windows::Win32::System::Com::*;
 use windows::Win32::System::SystemInformation::*;
 use windows::Win32::System::Threading::GetSystemTimes;
@@ -30,6 +35,7 @@ pub enum Page {
     Options,
     Wifi,
     Bluetooth,
+    Sound,
     Network,
     System,
 }
@@ -41,6 +47,7 @@ impl Page {
             Page::Options => "Options",
             Page::Wifi => "Wi-Fi",
             Page::Bluetooth => "Bluetooth",
+            Page::Sound => "Play sound on",
             Page::Network => "Network",
             Page::System => "System",
         }
@@ -51,6 +58,7 @@ impl Page {
             Page::Main | Page::Options => "ms-settings:",
             Page::Wifi => "ms-settings:network-wifi",
             Page::Bluetooth => "ms-settings:bluetooth",
+            Page::Sound => "ms-settings:sound",
             Page::Network => "ms-settings:network-status",
             Page::System => "ms-settings:about",
         }
@@ -64,6 +72,7 @@ pub enum Do {
     LeaveWifi,
     ConnectBt(u64),
     DisconnectBt(u64),
+    PlayOn(String),
     Open(&'static str),
 }
 
@@ -232,10 +241,115 @@ fn leave_wifi() -> bool {
     wlan().is_some_and(|(w, g)| unsafe { WlanDisconnect(w.0, &g, None) == 0 })
 }
 
+// ---- sound outputs ----
+
+fn outputs() -> Info {
+    let list = || -> Result<Vec<Item>> {
+        unsafe {
+            let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+            let now = all.GetDefaultAudioEndpoint(eRender, eConsole).and_then(|d| d.GetId());
+            let now = now.map(take).unwrap_or_default();
+            let found = all.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?;
+            let mut items = Vec::new();
+            for i in 0..found.GetCount()? {
+                let d = found.Item(i)?;
+                let id = take(d.GetId()?);
+                let name = d.OpenPropertyStore(STGM_READ)?.GetValue(&PKEY_Device_FriendlyName)?;
+                let name = PropVariantToStringAlloc(&name).map(take)?;
+                let on = id == now;
+                let mut item = Item::new("\u{E7F5}", name, if on { "In use" } else { "" });
+                item.on = on;
+                items.push(if on { item } else { item.act("Use this", Do::PlayOn(id)) });
+            }
+            Ok(items)
+        }
+    };
+    let items = list().unwrap_or_default();
+    let note = if items.is_empty() { "No sound outputs".into() } else { String::new() };
+    Info { items, note, ..Default::default() }
+}
+
+fn take(p: PWSTR) -> String {
+    unsafe {
+        let s = p.to_string().unwrap_or_default();
+        CoTaskMemFree(Some(p.0 as *const _));
+        s
+    }
+}
+
+// Windows has no public way to do this, so it goes through the one its own
+// settings use. It could change in some future version.
+fn play_on(id: &str) -> bool {
+    const policy: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
+    const face: GUID = GUID::from_u128(0xf8679f50_850a_41cf_9c72_430f290290c8);
+    type Set = unsafe extern "system" fn(*mut c_void, PCWSTR, ERole) -> HRESULT;
+    let id = HSTRING::from(id);
+    let set = || -> Result<()> {
+        unsafe {
+            let base: IUnknown = CoCreateInstance(&policy, None, CLSCTX_ALL)?;
+            let mut p = std::ptr::null_mut();
+            base.query(&face, &mut p).ok()?;
+            let config = IUnknown::from_raw(p);
+            let table = *(p as *const *const usize);
+            let set_default: Set = std::mem::transmute(*table.add(13));
+            for role in [eConsole, eMultimedia, eCommunications] {
+                set_default(config.as_raw(), PCWSTR(id.as_ptr()), role).ok()?;
+            }
+            Ok(())
+        }
+    };
+    set().is_ok()
+}
+
 // ---- Bluetooth ----
+
+const BATTERY: DEVPROPKEY =
+    DEVPROPKEY { fmtid: GUID::from_u128(0x104ea319_6ee2_4701_bd47_8ddbf425bbe5), pid: 2 };
+
+// (the device's id, which has its address in it, and its battery)
+fn batteries() -> Vec<(String, u8)> {
+    let mut out = Vec::new();
+    for family in [w!("BTHENUM"), w!("BTHLE"), w!("BTHLEDEVICE")] {
+        let flags = CM_GETIDLIST_FILTER_ENUMERATOR | CM_GETIDLIST_FILTER_PRESENT;
+        let mut n = 0;
+        unsafe {
+            if CM_Get_Device_ID_List_SizeW(&mut n, family, flags) != CR_SUCCESS {
+                continue;
+            }
+            let mut list = vec![0u16; n as usize];
+            if CM_Get_Device_ID_ListW(family, &mut list, flags) != CR_SUCCESS {
+                continue;
+            }
+            for id in list.split(|&c| c == 0).filter(|id| !id.is_empty()) {
+                let name: Vec<u16> = id.iter().copied().chain([0]).collect();
+                let (mut node, mut kind, mut level, mut len) = (0, DEVPROPTYPE(0), 0u8, 1);
+                let found =
+                    CM_Locate_DevNodeW(&mut node, PCWSTR(name.as_ptr()), CM_LOCATE_DEVNODE_NORMAL)
+                        == CR_SUCCESS
+                        && CM_Get_DevNode_PropertyW(
+                            node,
+                            &BATTERY,
+                            &mut kind,
+                            Some(&mut level),
+                            &mut len,
+                            0,
+                        ) == CR_SUCCESS;
+                if found && len == 1 && level <= 100 {
+                    out.push((String::from_utf16_lossy(id).to_lowercase(), level));
+                }
+            }
+        }
+    }
+    out
+}
 
 fn bluetooth() -> Info {
     let mut items: Vec<Item> = Vec::new();
+    let levels = batteries();
+    let battery = |address: u64| {
+        let address = format!("{address:012x}");
+        levels.iter().find(|l| l.0.contains(&address)).map(|l| l.1)
+    };
     let found = |q: Result<HSTRING>| -> Result<Vec<HSTRING>> {
         let all = DeviceInformation::FindAllAsyncAqsFilter(&q?)?.join()?;
         (&all).into_iter().map(|d| d.Id()).collect()
@@ -244,7 +358,12 @@ fn bluetooth() -> Info {
         if name.is_empty() || items.iter().any(|i| i.title == name) {
             return;
         }
-        let mut i = Item::new("\u{E702}", name, if on { "Connected" } else { "Paired" });
+        let detail = match (on, battery(address)) {
+            (true, Some(level)) => format!("Connected, battery {level}%"),
+            (true, None) => "Connected".to_string(),
+            (false, _) => "Paired".to_string(),
+        };
+        let mut i = Item::new("\u{E702}", name, detail);
         i.on = on;
         items.push(match (classic, on) {
             (true, true) => i.act("Disconnect", Do::DisconnectBt(address)),
@@ -267,7 +386,8 @@ fn bluetooth() -> Info {
     {
         if let Ok(d) = BluetoothLEDevice::FromIdAsync(&id).and_then(|a| a.join()) {
             let on = d.ConnectionStatus() == Ok(BluetoothConnectionStatus::Connected);
-            push(d.Name().unwrap_or_default().to_string(), on, 0, false);
+            let address = d.BluetoothAddress().unwrap_or(0);
+            push(d.Name().unwrap_or_default().to_string(), on, address, false);
         }
     }
     items.sort_by(|a, b| {
@@ -591,6 +711,7 @@ pub fn watch(tx: Sender<Feed>, target: isize) -> Sender<Ask> {
                         Do::DisconnectBt(x) if bt_audio(x, false) || bt_drop(x) => {
                             "Disconnecting..."
                         }
+                        Do::PlayOn(id) if play_on(&id) => "Switched",
                         Do::ConnectBt(_) => "Turn the device on; it connects by itself",
                         _ => "That didn't work",
                     };
@@ -601,6 +722,7 @@ pub fn watch(tx: Sender<Feed>, target: isize) -> Sender<Ask> {
             }
             let mut info = match page {
                 Page::Main | Page::Options => continue,
+                Page::Sound => outputs(),
                 Page::Wifi => wifi(),
                 Page::Bluetooth => bluetooth(),
                 Page::System => system(&mut cpu),

@@ -2,7 +2,7 @@
 // This only hides the window; no Windows setting is changed, so restarting
 // Explorer also brings it back. A helper process restores it if Glint is killed.
 
-use crate::tint;
+use crate::{flags, tint};
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Threading::*;
@@ -94,7 +94,7 @@ pub fn wait_and_restore(pid: u32) {
             let _ = CloseHandle(p);
         }
     }
-    if tint::enabled() {
+    if flags::TINT.get() {
         tint::clear_all();
     }
     restore();

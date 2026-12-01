@@ -4,9 +4,14 @@
 mod anim;
 mod apps;
 mod autostart;
+mod calc;
+mod clips;
 mod color;
+mod commands;
 mod desk;
 mod feed;
+mod files;
+mod flags;
 mod hook;
 mod links;
 mod media;
@@ -18,7 +23,9 @@ mod recent;
 mod render;
 mod search;
 mod settings;
+mod snap;
 mod sound;
+mod switcher;
 mod taskbar;
 mod thumbs;
 mod tint;
@@ -26,7 +33,8 @@ mod tray;
 mod zoom;
 
 use apps::AppEntry;
-use hook::WM_TOGGLE;
+use commands::Command;
+use hook::{WM_CLIPS, WM_TOGGLE};
 use render::*;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -36,6 +44,7 @@ use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::*;
+use windows::Win32::System::DataExchange::AddClipboardFormatListener;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::HiDpi::{
@@ -52,12 +61,36 @@ const WM_EXIT: u32 = WM_APP + 6;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const cls: PCWSTR = w!("GlintLauncher");
 
+// something the launcher can show; the numbers are places in the lists below
+#[derive(Clone)]
+enum Found {
+    App(usize),
+    Sum(String),
+    Command(usize),
+    File(usize),
+    Clip(usize),
+}
+
+enum News {
+    Apps(Vec<AppEntry>),
+    Files(Vec<files::Entry>),
+    Icon(String, Option<apps::Icon>),
+}
+
 struct App {
     hwnd: HWND,
     renderer: Renderer,
     apps: Vec<AppEntry>,
     usage: HashMap<String, u32>,
-    results: Vec<usize>,
+    files: Vec<files::Entry>,
+    // by path, None while it's being fetched
+    file_icons: HashMap<String, Option<apps::Icon>>,
+    clips: Vec<String>,
+    // showing recent copies instead of apps
+    clip_mode: bool,
+    // where to paste
+    before: HWND,
+    results: Vec<Found>,
     query: String,
     selected: usize,
     first: usize,
@@ -72,8 +105,8 @@ struct App {
     glide: f32,
     loading: bool,
     loaded_at: Option<Instant>,
-    tx: Sender<Vec<AppEntry>>,
-    rx: Receiver<Vec<AppEntry>>,
+    tx: Sender<News>,
+    rx: Receiver<News>,
     icon: HICON,
     taskbar_created: u32,
 }
@@ -83,6 +116,10 @@ enum Action {
     Show,
     Hide,
     Launch(String),
+    Copy(String),
+    Paste(String),
+    Do(Command),
+    File(String),
 }
 
 thread_local! {
@@ -95,15 +132,78 @@ fn with<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
 
 impl App {
     fn refilter(&mut self) {
-        let items: Vec<(&str, u32)> = self
-            .apps
-            .iter()
-            .map(|a| (a.name.as_str(), self.usage.get(&a.id).copied().unwrap_or(0)))
-            .collect();
-        self.results = search::rank(&self.query, &items);
+        self.results = if self.clip_mode { self.find_clips() } else { self.find() };
         self.selected = 0;
         self.first = 0;
         self.hover = None;
+        self.fetch_icons();
+    }
+
+    fn find_clips(&self) -> Vec<Found> {
+        let q = self.query.trim().to_lowercase();
+        let hits = (0..self.clips.len()).filter(|&i| self.clips[i].to_lowercase().contains(&q));
+        hits.map(Found::Clip).collect()
+    }
+
+    fn find(&self) -> Vec<Found> {
+        let used = |a: &AppEntry| self.usage.get(&a.id).copied().unwrap_or(0);
+        let mut items: Vec<(&str, u32)> =
+            self.apps.iter().map(|a| (a.name.as_str(), used(a))).collect();
+        if !self.query.trim().is_empty() {
+            items.extend(commands::all.iter().map(|c| (c.0, 0)));
+        }
+        let apps = self.apps.len();
+        let mut out: Vec<Found> = calc::answer(&self.query).map(Found::Sum).into_iter().collect();
+        for i in search::rank(&self.query, &items) {
+            out.push(if i < apps { Found::App(i) } else { Found::Command(i - apps) });
+        }
+        out.extend(files::search(&self.query, &self.files).into_iter().map(Found::File));
+        out
+    }
+
+    fn fetch_icons(&mut self) {
+        let mut wanted = Vec::new();
+        for f in &self.results {
+            if let Found::File(i) = f {
+                let path = &self.files[*i].path;
+                if !self.file_icons.contains_key(path) {
+                    wanted.push(path.clone());
+                }
+            }
+        }
+        if wanted.is_empty() {
+            return;
+        }
+        self.file_icons.extend(wanted.iter().map(|p| (p.clone(), None)));
+        let (tx, hwnd) = (self.tx.clone(), self.hwnd.0 as isize);
+        std::thread::spawn(move || unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            for path in wanted {
+                let icon = apps::icon_for(&path);
+                let _ = tx.send(News::Icon(path, icon));
+                let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_APPS, WPARAM(0), LPARAM(0));
+            }
+            CoUninitialize();
+        });
+    }
+
+    fn per_row(&self) -> usize {
+        if self.clip_mode {
+            clip_cols
+        } else {
+            cols
+        }
+    }
+
+    fn status(&self) -> String {
+        match self.results.get(self.selected) {
+            Some(Found::App(i)) => self.apps[*i].name.clone(),
+            Some(Found::Sum(s)) => format!("= {s}"),
+            Some(Found::Command(i)) => commands::all[*i].0.to_string(),
+            Some(Found::File(i)) => self.files[*i].name.clone(),
+            Some(Found::Clip(i)) => format!("{} of {}", i + 1, self.clips.len()),
+            None => String::new(),
+        }
     }
 
     fn select(&mut self, i: usize) {
@@ -114,17 +214,18 @@ impl App {
         self.selected = i;
         if i < self.first {
             self.first = i;
-        } else if i >= self.first + cols {
-            self.first = i + 1 - cols;
+        } else if i >= self.first + self.per_row() {
+            self.first = i + 1 - self.per_row();
         }
     }
 
     fn scroll(&mut self, by: i32) {
-        let max = self.results.len().saturating_sub(cols) as i32;
+        let n = self.per_row();
+        let max = self.results.len().saturating_sub(n) as i32;
         self.first = (self.first as i32 + by).clamp(0, max) as usize;
         self.selected = self
             .selected
-            .clamp(self.first, self.first + cols - 1)
+            .clamp(self.first, self.first + n - 1)
             .min(self.results.len().saturating_sub(1));
     }
 
@@ -143,8 +244,13 @@ impl App {
     }
 
     fn launch_selected(&mut self) -> Option<Action> {
-        let id = self.apps[*self.results.get(self.selected)?].id.clone();
-        Some(Action::Launch(id))
+        Some(match self.results.get(self.selected)? {
+            Found::App(i) => Action::Launch(self.apps[*i].id.clone()),
+            Found::Sum(s) => Action::Copy(s.clone()),
+            Found::Command(i) => Action::Do(commands::all[*i].2),
+            Found::File(i) => Action::File(self.files[*i].path.clone()),
+            Found::Clip(i) => Action::Paste(self.clips[*i].clone()),
+        })
     }
 
     fn load(&mut self) {
@@ -154,7 +260,9 @@ impl App {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
             let list = apps::list();
             CoUninitialize();
-            let _ = tx.send(list);
+            let _ = tx.send(News::Apps(list));
+            let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_APPS, WPARAM(0), LPARAM(0));
+            let _ = tx.send(News::Files(files::list()));
             let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_APPS, WPARAM(0), LPARAM(0));
         });
     }
@@ -167,19 +275,21 @@ impl App {
     fn render(&mut self) -> Result<Surface> {
         let s = self.surface()?;
         let start = self.first;
-        let status = match self.results.get(self.selected) {
-            Some(&i) => self.apps[i].name.clone(),
-            None => String::new(),
+        let status = self.status();
+        let cell = |f: &'_ Found| match f {
+            Found::App(i) => Cell::Icon(self.apps[*i].id.as_str(), self.apps[*i].icon.as_ref()),
+            Found::Sum(_) => Cell::Glyph("\u{E8EF}"),
+            Found::Command(i) => Cell::Glyph(commands::all[*i].1),
+            Found::File(i) => {
+                let path = self.files[*i].path.as_str();
+                Cell::Icon(path, self.file_icons.get(path).and_then(Option::as_ref))
+            }
+            Found::Clip(i) => Cell::Text(self.clips[*i].trim()),
         };
         let view = View {
             query: &self.query,
-            cells: self
-                .results
-                .iter()
-                .skip(start)
-                .take(cols)
-                .map(|&i| (self.apps[i].id.as_str(), self.apps[i].icon.as_ref()))
-                .collect(),
+            cells: self.results.iter().skip(start).take(self.per_row()).map(cell).collect(),
+            clips: self.clip_mode,
             selected_slot: self.selected.checked_sub(start),
             glide: self.glide,
             status: &status,
@@ -232,6 +342,12 @@ impl App {
             self.backdrop = capture(self.origin, w, h);
         }
         self.query.clear();
+        self.clip_mode = false;
+        self.file_icons.clear();
+        self.renderer.forget_files();
+        if !flags::CLIPS.get() {
+            self.clips.clear();
+        }
         self.refilter();
         let stale = self.loaded_at.is_none_or(|t| t.elapsed() > Duration::from_secs(300));
         if stale && !self.loading {
@@ -250,8 +366,8 @@ impl App {
             VK_RETURN => return self.launch_selected(),
             VK_LEFT => self.select(self.selected.saturating_sub(1)),
             VK_RIGHT | VK_TAB => self.select(self.selected + 1),
-            VK_UP | VK_PRIOR => self.select(self.selected.saturating_sub(cols)),
-            VK_DOWN | VK_NEXT => self.select(self.selected + cols),
+            VK_UP | VK_PRIOR => self.select(self.selected.saturating_sub(self.per_row())),
+            VK_DOWN | VK_NEXT => self.select(self.selected + self.per_row()),
             VK_HOME => self.select(0),
             VK_END => self.select(n),
             _ => return None,
@@ -274,8 +390,8 @@ impl App {
     }
 
     fn cell_at(&self, x: f32, y: f32) -> Option<usize> {
-        (0..cols)
-            .find(|&s| hit(&cell_rect(s), x, y))
+        (0..self.per_row())
+            .find(|&s| hit(&cell_rect(s, self.clip_mode), x, y))
             .map(|s| s + self.first)
             .filter(|&i| i < self.results.len())
     }
@@ -370,6 +486,7 @@ fn capture(at: POINT, w: i32, h: i32) -> Option<Backdrop> {
 
 fn show() {
     let Some(hwnd) = with(|a| {
+        a.before = unsafe { GetForegroundWindow() };
         a.prepare();
         a.shown_at = Instant::now();
         a.glide = 0.0;
@@ -381,6 +498,13 @@ fn show() {
     };
     unsafe {
         let _ = ShowWindow(hwnd, SW_SHOW);
+        to_front(hwnd);
+        let _ = SetFocus(Some(hwnd));
+    }
+}
+
+fn to_front(hwnd: HWND) {
+    unsafe {
         if !SetForegroundWindow(hwnd).as_bool() || GetForegroundWindow() != hwnd {
             // Windows can refuse focus; briefly share input with the current window.
             let other = GetWindowThreadProcessId(GetForegroundWindow(), None);
@@ -389,8 +513,19 @@ fn show() {
             let _ = SetForegroundWindow(hwnd);
             let _ = AttachThreadInput(me, other, false);
         }
-        let _ = SetFocus(Some(hwnd));
     }
+}
+
+fn show_clips() {
+    if !with(|a| a.visible).unwrap_or(false) {
+        show();
+    }
+    with(|a| {
+        a.clip_mode = true;
+        a.query.clear();
+        a.refilter();
+        a.present();
+    });
 }
 
 fn hide() {
@@ -409,6 +544,36 @@ fn run(action: Option<Action>) {
     match action {
         Action::Show => show(),
         Action::Hide => hide(),
+        Action::Copy(text) => {
+            hide();
+            with(|a| clips::write(a.hwnd, &text));
+        }
+        Action::Paste(text) => {
+            hide();
+            // once the window it goes to has the keyboard again
+            with(|a| unsafe {
+                if clips::write(a.hwnd, &text) {
+                    let _ = SetForegroundWindow(a.before);
+                    SetTimer(Some(a.hwnd), 2, 80, None);
+                }
+            });
+        }
+        Action::Do(Command::Clips) => show_clips(),
+        Action::Do(Command::Quit) => {
+            if let Some(h) = with(|a| a.hwnd) {
+                unsafe {
+                    let _ = DestroyWindow(h);
+                }
+            }
+        }
+        Action::Do(c) => {
+            hide();
+            commands::run(c);
+        }
+        Action::File(path) => {
+            hide();
+            apps::open(&path);
+        }
         Action::Launch(id) => {
             hide();
             if apps::launch(&id) {
@@ -497,13 +662,26 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_APPS => {
             with(|a| {
-                while let Ok(list) = a.rx.try_recv() {
-                    a.loading = false;
-                    if !list.is_empty() {
-                        a.apps = list;
-                        a.loaded_at = Some(Instant::now());
+                while let Ok(news) = a.rx.try_recv() {
+                    match news {
+                        News::Apps(list) => {
+                            a.loading = false;
+                            if !list.is_empty() {
+                                a.apps = list;
+                                a.loaded_at = Some(Instant::now());
+                            }
+                            a.refilter();
+                        }
+                        News::Files(list) => {
+                            a.files = list;
+                            a.refilter();
+                        }
+                        News::Icon(path, icon) => {
+                            if let Some(slot) = a.file_icons.get_mut(&path) {
+                                *slot = icon;
+                            }
+                        }
                     }
-                    a.refilter();
                 }
                 if a.visible {
                     a.present();
@@ -539,9 +717,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_RBUTTONUP => {
             let (x, y) = xy();
             let id = with(|a| {
+                let Found::App(i) = a.results[a.cell_at(x, y)?] else {
+                    return None;
+                };
                 a.selected = a.cell_at(x, y)?;
                 a.present();
-                Some(a.apps[a.results[a.selected]].id.clone())
+                Some(a.apps[i].id.clone())
             })
             .flatten();
             if let Some(id) = id {
@@ -561,8 +742,27 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 a.present();
             });
         }
+        WM_TIMER if wp.0 == 2 => {
+            let _ = KillTimer(Some(hwnd), 2);
+            if with(|a| GetForegroundWindow() == a.before).unwrap_or(false) {
+                hook::paste();
+            }
+        }
         WM_TIMER => {
             with(App::frame);
+        }
+        WM_CLIPS => show_clips(),
+        WM_CLIPBOARDUPDATE => {
+            with(|a| {
+                if flags::CLIPS.get() {
+                    if let Some(text) = clips::read(hwnd) {
+                        clips::add(&mut a.clips, text);
+                        if a.clip_mode {
+                            a.refilter();
+                        }
+                    }
+                }
+            });
         }
         WM_TRAY => match lp.0 as u32 {
             WM_LBUTTONUP => show(),
@@ -643,6 +843,11 @@ fn new_app(hwnd: HWND) -> Result<App> {
         renderer: Renderer::new()?,
         apps: Vec::new(),
         usage: apps::load_usage(),
+        files: Vec::new(),
+        file_icons: HashMap::new(),
+        clips: Vec::new(),
+        clip_mode: false,
+        before: HWND::default(),
         results: Vec::new(),
         query: String::new(),
         selected: 0,
@@ -735,6 +940,8 @@ fn main() -> Result<()> {
         app.tray();
         app.load();
         let hooked = hook::install(hwnd);
+        let _ = AddClipboardFormatListener(hwnd);
+
         APP.with(|a| *a.borrow_mut() = Some(app));
         if !hooked {
             MessageBoxW(
@@ -746,6 +953,8 @@ fn main() -> Result<()> {
         }
 
         desk::start(instance)?;
+        switcher::start(instance)?;
+        snap::start(instance)?;
         pump();
         hook::remove();
     }

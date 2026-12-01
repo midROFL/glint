@@ -4,9 +4,10 @@ use crate::color::{accent, accent_or, tinted};
 use crate::desk::{
     art_rect, back_rect, box_cell, box_size, box_tip, card_rect, card_size, chevron_rect,
     clear_rect, collar, flip_rect, flips, graph_rect, item_rect, items_visible, max_rows,
-    max_toasts, media_button, more_rect, note_rect, panel_h, panel_size, pearl_head, pearl_window,
-    pearl_x, power_rect, powers, row_rect, seek_rect, settings_size, slider_icon, slider_row,
-    slider_track, sliders, toast_rect, toast_size, tool_rect, tools, BarLayout, Hit, TopLayout,
+    max_toasts, media_button, more_rect, note_rect, output_rect, panel_h, panel_size, pearl_head,
+    pearl_window, pearl_x, power_rect, powers, row_rect, seek_rect, settings_size, slider_icon,
+    slider_row, slider_track, sliders, toast_rect, toast_size, tool_rect, tools, BarLayout, Hit,
+    TopLayout,
 };
 use crate::feed::{Note, Snap};
 use crate::links::{max_points, rate, Info, Page};
@@ -32,6 +33,7 @@ pub const pad: f32 = 14.0; // room for the shadow
 pub const win_w: f32 = 352.0;
 pub const win_h: f32 = 94.0;
 pub const cols: usize = 7;
+pub const clip_cols: usize = 3;
 const cell_w: f32 = 48.0;
 const cell_h: f32 = 46.0;
 const grid_x: f32 = pad + 8.0;
@@ -44,8 +46,17 @@ pub fn rc(x: f32, y: f32, w: f32, h: f32) -> Rc {
     Rc { left: x, top: y, right: x + w, bottom: y + h }
 }
 
-pub fn cell_rect(slot: usize) -> Rc {
-    rc(grid_x + slot as f32 * cell_w, grid_y, cell_w, cell_h)
+fn cell_width(clips: bool) -> f32 {
+    if clips {
+        cell_w * cols as f32 / clip_cols as f32
+    } else {
+        cell_w
+    }
+}
+
+pub fn cell_rect(slot: usize, clips: bool) -> Rc {
+    let w = cell_width(clips);
+    rc(grid_x + slot as f32 * w, grid_y, w, cell_h)
 }
 
 fn search_rect() -> Rc {
@@ -55,10 +66,19 @@ pub fn hit(r: &Rc, x: f32, y: f32) -> bool {
     x >= r.left && x < r.right && y >= r.top && y < r.bottom
 }
 
+pub enum Cell<'a> {
+    // what to remember the picture by, and the picture
+    Icon(&'a str, Option<&'a Icon>),
+    Glyph(&'a str),
+    Text(&'a str),
+}
+
 pub struct View<'a> {
     pub query: &'a str,
-    // visible cells only: (id, icon)
-    pub cells: Vec<(&'a str, Option<&'a Icon>)>,
+    // visible ones only
+    pub cells: Vec<Cell<'a>>,
+    // showing recent copies, which are wider
+    pub clips: bool,
     pub selected_slot: Option<usize>,
     pub glide: f32,
     pub status: &'a str,
@@ -233,6 +253,7 @@ pub struct Renderer {
     label_left: IDWriteTextFormat,
     clock: IDWriteTextFormat,
     tiny: IDWriteTextFormat,
+    big_glyph: IDWriteTextFormat,
     icons: HashMap<String, ID2D1Bitmap>,
     pub glow: f32,
 }
@@ -323,11 +344,17 @@ impl Renderer {
                 label: make(ui, 12.0, DWRITE_TEXT_ALIGNMENT_CENTER)?,
                 status: make(ui, 11.0, DWRITE_TEXT_ALIGNMENT_TRAILING)?,
                 glyph: make(w!("Segoe MDL2 Assets"), 12.0, DWRITE_TEXT_ALIGNMENT_CENTER)?,
+                big_glyph: make(w!("Segoe MDL2 Assets"), 22.0, DWRITE_TEXT_ALIGNMENT_CENTER)?,
                 tiny: make(w!("Segoe MDL2 Assets"), 8.0, DWRITE_TEXT_ALIGNMENT_CENTER)?,
                 icons: HashMap::new(),
                 glow: 1.0,
             })
         }
+    }
+
+    // files only show up while searching, so their pictures aren't worth keeping
+    pub fn forget_files(&mut self) {
+        self.icons.retain(|k, _| !k.contains(":\\"));
     }
 
     fn solid(&self, rgb: u32, a: f32) -> Result<ID2D1SolidColorBrush> {
@@ -1063,7 +1090,17 @@ impl Renderer {
                 }
                 let shown = if i == settings::SCALE { zoom::from_slider(value) } else { value };
                 let pct = format!("{}%", (shown * 100.0).round() as i32);
-                r.text(&pct, &r.label, rc(t.right + 4.0, t.top, 40.0, 32.0), 0xFFFFFF, 0.85)?;
+                let mut spot = rc(t.right + 4.0, t.top, 40.0, 32.0);
+                if i == settings::VOLUME {
+                    let more = output_rect();
+                    if hover == Some(Hit::Goto(Page::Sound)) {
+                        r.hover_light(more, 0.45)?;
+                    }
+                    spot.right = more.right - 10.0;
+                    let arrow = Rc { left: more.right - 13.0, right: more.right, ..more };
+                    r.text("\u{E76C}", &r.tiny, arrow, 0xFFFFFF, 0.7)?;
+                }
+                r.text(&pct, &r.label, spot, 0xFFFFFF, 0.85)?;
             }
 
             for &i in flips(page) {
@@ -1547,6 +1584,34 @@ impl Renderer {
         })
     }
 
+    // outlines of where a dragged window can land
+    pub fn draw_zones(
+        &mut self,
+        s: &Surface,
+        scale: f32,
+        zones: &[Rc],
+        on: Option<usize>,
+        layout: usize,
+    ) -> Result<()> {
+        self.frame(s, scale, |r| {
+            let tint = accent_or(0.60, 0xB0B8C0);
+            for (i, z) in zones.iter().enumerate() {
+                let z = inset(*z, 6.0);
+                let k = if on == Some(i) { 1.0 } else { 0.35 };
+                r.fill_grad(z, 10.0, &[(0.0, tint, 0.45 * k), (1.0, tint, 0.30 * k)])?;
+                let shine = Rc { bottom: z.top + (z.bottom - z.top) * 0.4, ..inset(z, 1.0) };
+                r.fill_grad(shine, 9.0, &[(0.0, 0xFFFFFF, 0.30 * k), (1.0, 0xFFFFFF, 0.03 * k)])?;
+                r.stroke(inset(z, 1.0), 9.0, 0xFFFFFF, 0.25 + 0.45 * k)?;
+                r.stroke(z, 10.0, 0x000000, 0.45)?;
+            }
+            let w = s.w as f32 / scale;
+            let pill = rc(w / 2.0 - 110.0, 18.0, 220.0, 24.0);
+            r.fill_grad(pill, 12.0, &[(0.0, 0x000000, 0.65), (1.0, 0x000000, 0.50)])?;
+            let hint = format!("Layout {} \u{2013} press 1 to 5 to change", layout + 1);
+            r.text(&hint, &r.label, pill, 0xFFFFFF, 0.95)
+        })
+    }
+
     fn note(&self, n: &Note, card: Rc) -> Result<()> {
         let x = card.left + 12.0;
         let w = card.right - card.left - 24.0;
@@ -1648,7 +1713,8 @@ impl Renderer {
         )?;
         let t = rc(r.left + 29.0, r.top, 170.0, r.bottom - r.top);
         if v.query.is_empty() {
-            self.text("Search", &self.search, t, 0xFFFFFF, 0.50)?;
+            let hint = if v.clips { "Search recent copies" } else { "Search" };
+            self.text(hint, &self.search, t, 0xFFFFFF, 0.50)?;
         } else {
             let chars: Vec<char> = v.query.chars().collect();
             let tail: String = chars[chars.len().saturating_sub(22)..].iter().collect();
@@ -1660,11 +1726,16 @@ impl Renderer {
 
     fn paint_cells(&mut self, v: &View) -> Result<()> {
         if v.cells.is_empty() {
-            let msg = if v.loading { "Loading your apps..." } else { "No apps match" };
+            let msg = match (v.clips, v.loading) {
+                (true, _) => "Nothing copied yet",
+                (_, true) => "Loading your apps...",
+                _ => "Nothing matches",
+            };
             return self.text(msg, &self.label, rc(pad, grid_y, win_w, cell_h), 0xFFFFFF, 0.8);
         }
         if v.selected_slot.is_some() {
-            let tile = inset(shift(cell_rect(0), v.glide * cell_w, 0.0), 1.5);
+            let step = cell_width(v.clips);
+            let tile = inset(shift(cell_rect(0, v.clips), v.glide * step, 0.0), 1.5);
             if let (Some(a), Some(b)) = (accent(0.62), accent(0.46)) {
                 self.fill_grad(tile, 7.0, &[(0.0, a, 0.50), (1.0, b, 0.50)])?;
             }
@@ -1681,8 +1752,21 @@ impl Renderer {
             self.stroke(inset(tile, 1.0), 6.0, 0xFFFFFF, 0.28)?;
             self.stroke(tile, 7.0, 0x000000, 0.45)?;
         }
-        for (slot, (id, icon)) in v.cells.iter().enumerate() {
-            let cell = cell_rect(slot);
+        for (slot, what) in v.cells.iter().enumerate() {
+            let cell = cell_rect(slot, v.clips);
+            let (id, icon) = match what {
+                Cell::Icon(id, icon) => (id, icon),
+                Cell::Glyph(glyph) => {
+                    self.text(glyph, &self.big_glyph, cell, 0xFFFFFF, 0.95)?;
+                    continue;
+                }
+                Cell::Text(text) => {
+                    let short: String = text.chars().take(160).collect();
+                    let body = inset(cell, 5.0);
+                    self.text(&short, &self.body, body, 0xFFFFFF, 0.95)?;
+                    continue;
+                }
+            };
             let n = if v.selected_slot == Some(slot) { icon_size * 1.08 } else { icon_size };
             let at = rc(cell.left + (cell_w - n) / 2.0, cell.top + (cell_h - n) / 2.0, n, n);
             if let Some(icon) = icon {

@@ -5,12 +5,12 @@ use crate::mixer::{self, Sound};
 use crate::pins::{self, BarItem, Pin};
 use crate::render::*;
 use crate::settings::{
-    self, Cmd, ACCEL, AUTOSTART, BLUETOOTH, BRIGHTNESS, DARK, EXTENSIONS, GAME, HIDDEN, MIC, SCALE,
-    TICK, TINT, VOLUME, WIFI,
+    self, Cmd, ACCEL, AUTOSTART, BLUETOOTH, BRIGHTNESS, CLIPS, DARK, EXTENSIONS, GAME, HIDDEN, MIC,
+    SCALE, SNAP, SWITCHER, TICK, TINT, VOLUME, WIFI,
 };
 use crate::thumbs::{self, Thumbs};
 use crate::tray::{self, TrayIcon};
-use crate::{anim, apps, blit, capture, color, menu, recent, sound, taskbar, tint, zoom};
+use crate::{anim, apps, blit, capture, color, flags, menu, recent, sound, taskbar, tint, zoom};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -229,7 +229,7 @@ pub fn pearl_window(l: &BarLayout) -> ((f32, f32), (f32, f32)) {
 const set_w: f32 = 296.0;
 pub const powers: [&str; 4] = ["Lock", "Sleep", "Restart", "Shut down"];
 
-const page_h: f32 = 400.0;
+const page_h: f32 = 470.0;
 
 // The window is always this size. Shorter pages leave the rest see-through.
 pub fn settings_size() -> (f32, f32) {
@@ -256,7 +256,7 @@ pub fn flips(page: Page) -> &'static [usize] {
     if page == Page::Main {
         &[WIFI, BLUETOOTH, MIC, GAME]
     } else {
-        &[AUTOSTART, TINT, DARK, ACCEL, EXTENSIONS, HIDDEN]
+        &[AUTOSTART, SWITCHER, SNAP, CLIPS, TINT, DARK, ACCEL, EXTENSIONS, HIDDEN]
     }
 }
 
@@ -290,13 +290,19 @@ pub fn flip_rect(i: usize) -> Rc {
         return rc(pad + 8.0 + (n % 2) as f32 * (w + 6.0), y, w, 33.0);
     }
     let n = flips(Page::Options).iter().position(|&f| f == i).unwrap_or(0);
-    rc(pad + 8.0, slider_row(TICK) + 42.0 + n as f32 * 37.0, set_w - 16.0, 33.0)
+    rc(pad + 8.0, slider_row(TICK) + 42.0 + n as f32 * 36.0, set_w - 16.0, 33.0)
 }
 
 // the part of the Wi-Fi and Bluetooth switches that opens their page
 pub fn chevron_rect(i: usize) -> Rc {
     let c = flip_rect(i);
     Rc { left: c.right - 28.0, ..c }
+}
+
+// the percentage at the end of the volume slider, which opens the list of outputs
+pub fn output_rect() -> Rc {
+    let t = slider_track(VOLUME);
+    rc(t.right + 2.0, t.top + 3.0, 44.0, 26.0)
 }
 
 pub const tools: [Page; 3] = [Page::Network, Page::System, Page::Options];
@@ -649,7 +655,7 @@ impl Desk {
 
     fn set_tint(&mut self, on: bool) {
         self.tint = on;
-        tint::set_enabled(on);
+        flags::TINT.set(on);
         self.untint_windows();
         self.tint_windows();
     }
@@ -1694,6 +1700,9 @@ impl Desk {
                 }
             }
             if self.page == Page::Main {
+                if hit(&output_rect(), x, y) {
+                    return Some(Hit::Goto(Page::Sound));
+                }
                 for (i, page) in [(WIFI, Page::Wifi), (BLUETOOTH, Page::Bluetooth)] {
                     if hit(&chevron_rect(i), x, y) {
                         return Some(Hit::Goto(page));
@@ -2078,7 +2087,15 @@ fn close_settings() {
     }
 }
 
-fn power(which: usize) {
+pub fn windows() -> Vec<Win> {
+    with(|d| d.snap.wins.clone()).unwrap_or_default()
+}
+
+pub fn fullscreen() -> bool {
+    with(|d| d.snap.fullscreen).unwrap_or(false)
+}
+
+pub fn power(which: usize) {
     close_settings();
     unsafe {
         let (question, flag) = match which {
@@ -2570,7 +2587,7 @@ pub fn start(instance: HINSTANCE) -> Result<()> {
             slots: HashMap::new(),
             accent: None,
             recolor: None,
-            tint: tint::enabled(),
+            tint: flags::TINT.get(),
             tinted: HashSet::new(),
             shade: 0,
             media: None,
@@ -2688,6 +2705,7 @@ mod tests {
             all.extend(sliders(page).into_iter().flat_map(|i| [slider_icon(i), slider_track(i)]));
             all.extend(flips(page).iter().map(|&i| flip_rect(i)));
             if page == Page::Main {
+                all.push(output_rect());
                 all.extend((0..powers.len()).map(power_rect));
                 all.extend((0..tools.len()).map(tool_rect));
             }
@@ -2751,7 +2769,7 @@ mod tests {
 
     #[test]
     fn pages_fit_the_panel() {
-        for page in [Page::Wifi, Page::Bluetooth, Page::Network, Page::System] {
+        for page in [Page::Wifi, Page::Bluetooth, Page::Sound, Page::Network, Page::System] {
             let n = items_visible(page);
             assert!(n >= 5, "{page:?} {n}");
             assert!(item_rect(page, n - 1).bottom <= note_rect().top);

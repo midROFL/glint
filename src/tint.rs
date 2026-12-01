@@ -2,29 +2,11 @@
 
 use crate::color;
 use crate::feed;
-use std::path::PathBuf;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 const white: u32 = 0xFFFFFF;
-
-fn file() -> Option<PathBuf> {
-    Some(PathBuf::from(std::env::var_os("APPDATA")?).join("Glint").join("tint.txt"))
-}
-
-pub fn enabled() -> bool {
-    file().and_then(|f| std::fs::read_to_string(f).ok()).is_none_or(|s| s.trim() != "off")
-}
-
-pub fn set_enabled(on: bool) {
-    if let Some(f) = file() {
-        if let Some(d) = f.parent() {
-            let _ = std::fs::create_dir_all(d);
-        }
-        let _ = std::fs::write(f, if on { "on" } else { "off" });
-    }
-}
 
 // dark enough for white text
 pub fn shade() -> u32 {
