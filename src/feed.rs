@@ -94,7 +94,7 @@ unsafe extern "system" fn collect(h: HWND, lp: LPARAM) -> BOOL {
     true.into()
 }
 
-fn all_windows() -> Vec<HWND> {
+pub fn all_windows() -> Vec<HWND> {
     let mut v: Vec<HWND> = Vec::new();
     unsafe {
         let _ = EnumWindows(Some(collect), LPARAM(&mut v as *mut _ as isize));

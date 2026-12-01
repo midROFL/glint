@@ -1,7 +1,7 @@
 // all of it runs on a worker thread: monitors and radios can be slow to answer
 
 use crate::feed::{Feed, WM_FEED};
-use crate::{autostart, sound, zoom};
+use crate::{autostart, sound, tint, zoom};
 use std::sync::mpsc::{channel, Sender};
 use windows::core::*;
 use windows::Devices::Radios::{Radio, RadioAccessStatus, RadioKind, RadioState};
@@ -24,7 +24,7 @@ pub const slider_glyphs: [&str; max_sliders] = ["\u{E767}", "\u{E706}", "\u{E8D6
 pub const slider_names: [&str; max_sliders] =
     ["Volume", "Brightness", "Tick sound", "Interface size"];
 
-pub const max_toggles: usize = 9;
+pub const max_toggles: usize = 10;
 pub const WIFI: usize = 0;
 pub const BLUETOOTH: usize = 1;
 pub const MIC: usize = 2;
@@ -35,6 +35,7 @@ pub const HIDDEN: usize = 6;
 pub const GAME: usize = 7;
 // wide, on a row of its own
 pub const AUTOSTART: usize = 8;
+pub const TINT: usize = 9;
 pub const toggle_look: [(&str, &str); max_toggles] = [
     ("\u{E701}", "Wi-Fi"),
     ("\u{E702}", "Bluetooth"),
@@ -45,6 +46,7 @@ pub const toggle_look: [(&str, &str); max_toggles] = [
     ("\u{E7B3}", "Hidden files"),
     ("\u{E7FC}", "Game mode"),
     ("\u{E7E8}", "Start with Windows, high priority"),
+    ("\u{E790}", "Color title bars"),
 ];
 
 // `None` means this PC doesn't have it.
@@ -237,6 +239,7 @@ fn read() -> State {
     s.toggles[EXTENSIONS] = Some(get(explorer, w!("HideFileExt")) == Some(0));
     s.toggles[HIDDEN] = Some(get(explorer, w!("Hidden")) == Some(1));
     s.toggles[AUTOSTART] = Some(autostart::enabled());
+    s.toggles[TINT] = Some(tint::enabled());
     s
 }
 

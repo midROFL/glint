@@ -7,7 +7,7 @@ A glassy taskbar, top bar and app launcher for Windows, written in Rust. It repl
 - **Launcher:** tap the Windows key and start typing. Shortcuts like Win+E still work.
 - **Taskbar:** your pinned and open apps. Drag icons to reorder them, or right-click an app in the launcher to add or remove it. Hover for window previews, scroll to switch windows, Ctrl+scroll for that app's volume, middle-click for a new window and right-click for recent files.
 - **Top bar:** clock, what's playing, notifications and a box for tray icons.
-- **Settings:** volume, brightness, Wi-Fi, Bluetooth, network speed, TCP connections, interface size and a few Windows toggles.
+- **Settings:** volume, brightness, Wi-Fi, Bluetooth, network speed, TCP connections, interface size, title bar color and a few Windows toggles.
 
 ## Build
 

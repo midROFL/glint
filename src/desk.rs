@@ -6,11 +6,11 @@ use crate::pins::{self, BarItem, Pin};
 use crate::render::*;
 use crate::settings::{
     self, Cmd, ACCEL, AUTOSTART, BLUETOOTH, BRIGHTNESS, DARK, EXTENSIONS, GAME, HIDDEN, MIC, SCALE,
-    TICK, VOLUME, WIFI,
+    TICK, TINT, VOLUME, WIFI,
 };
 use crate::thumbs::{self, Thumbs};
 use crate::tray::{self, TrayIcon};
-use crate::{anim, apps, blit, capture, color, menu, recent, sound, taskbar, zoom};
+use crate::{anim, apps, blit, capture, color, menu, recent, sound, taskbar, tint, zoom};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -256,7 +256,7 @@ pub fn flips(page: Page) -> &'static [usize] {
     if page == Page::Main {
         &[WIFI, BLUETOOTH, MIC, GAME]
     } else {
-        &[AUTOSTART, DARK, ACCEL, EXTENSIONS, HIDDEN]
+        &[AUTOSTART, TINT, DARK, ACCEL, EXTENSIONS, HIDDEN]
     }
 }
 
@@ -430,6 +430,10 @@ struct Desk {
     slots: HashMap<String, (f32, f32)>,
     accent: Option<u32>,
     recolor: Option<(u32, u32, Instant)>,
+    tint: bool,
+    // windows we painted, and the color
+    tinted: HashSet<isize>,
+    shade: u32,
     media: Option<Media>,
     media_cmd: Sender<media::Cmd>,
     card_back: Option<Backdrop>,
@@ -618,6 +622,36 @@ impl Desk {
             w: (r.right - r.left) as f32 / self.scale,
             h: (r.bottom - r.top) as f32 / self.scale,
         }
+    }
+
+    fn tint_windows(&mut self) {
+        if !self.tint || self.recolor.is_some() {
+            return;
+        }
+        let shade = tint::shade();
+        if shade != self.shade {
+            self.shade = shade;
+            self.tinted.clear();
+        }
+        self.tinted.retain(|h| self.snap.wins.iter().any(|w| w.hwnd == *h));
+        for w in &self.snap.wins {
+            if self.tinted.insert(w.hwnd) {
+                tint::apply(w.hwnd, shade);
+            }
+        }
+    }
+
+    fn untint_windows(&mut self) {
+        for h in self.tinted.drain() {
+            tint::clear(h);
+        }
+    }
+
+    fn set_tint(&mut self, on: bool) {
+        self.tint = on;
+        tint::set_enabled(on);
+        self.untint_windows();
+        self.tint_windows();
     }
 
     fn visible_notes(&self) -> Vec<Note> {
@@ -1111,6 +1145,7 @@ impl Desk {
             color::set_accent(Some(color::mix(from, to, t)));
             if t >= 1.0 {
                 self.recolor = None;
+                self.tint_windows();
             } else {
                 busy = true;
             }
@@ -1552,6 +1587,7 @@ impl Desk {
                 }
             }
         }
+        self.tint_windows();
         self.draw_bars();
         if self.box_open {
             self.draw_box();
@@ -1759,6 +1795,10 @@ impl Desk {
                 self.draw_settings();
                 if i == GAME {
                     self.set_quiet(on);
+                    return None;
+                }
+                if i == TINT {
+                    self.set_tint(on);
                     return None;
                 }
                 let _ = self.cmd.send(Cmd::Toggle(i, on));
@@ -2530,6 +2570,9 @@ pub fn start(instance: HINSTANCE) -> Result<()> {
             slots: HashMap::new(),
             accent: None,
             recolor: None,
+            tint: tint::enabled(),
+            tinted: HashSet::new(),
+            shade: 0,
             media: None,
             media_cmd,
             card_back: None,
@@ -2585,6 +2628,7 @@ pub fn start(instance: HINSTANCE) -> Result<()> {
 
 pub fn stop() {
     with(|d| {
+        d.untint_windows();
         Desk::release(d.bar, &mut d.appbar);
         Desk::release(d.top, &mut d.top_appbar);
         if d.replace {

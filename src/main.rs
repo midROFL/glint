@@ -21,6 +21,7 @@ mod settings;
 mod sound;
 mod taskbar;
 mod thumbs;
+mod tint;
 mod tray;
 mod zoom;
 
