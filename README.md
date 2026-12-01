@@ -18,7 +18,7 @@ A glassy taskbar, top bar and app launcher for Windows, written in Rust. It repl
 
 ## Install
 
-Download `glint-setup.exe` from [Releases](https://github.com/midROFL/glint/releases) and run it. It installs for you only, so it doesn't need administrator rights. Remove it again in Windows Settings, under installed apps.
+Download `glint.exe` from [Releases](https://github.com/midROFL/glint/releases) and run it. It installs for you only, so it doesn't need administrator rights. Remove it again in Windows Settings, under installed apps.
 
 Windows may warn that it doesn't know the app, since it isn't signed.
 
