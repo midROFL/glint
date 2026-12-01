@@ -15,6 +15,7 @@ const run_key: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 const name: PCWSTR = w!("Glint");
 // only auto-start passes this, so opening it by hand stays at normal priority
 pub const flag: &str = "--high";
+pub const turn_on: &str = "--autostart";
 
 pub fn raise_priority() {
     unsafe {

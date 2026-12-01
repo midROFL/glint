@@ -5,12 +5,14 @@ use crate::mixer::{self, Sound};
 use crate::pins::{self, BarItem, Pin};
 use crate::render::*;
 use crate::settings::{
-    self, Cmd, ACCEL, AUTOSTART, BLUETOOTH, BRIGHTNESS, CLIPS, DARK, EXTENSIONS, GAME, HIDDEN, MIC,
-    SCALE, SNAP, SWITCHER, TICK, TINT, VOLUME, WIFI,
+    self, Cmd, ACCEL, AUTOSTART, BLUETOOTH, BLUR, BRIGHTNESS, CLIPS, CLOCK, DARK, EXTENSIONS, GAME,
+    GLASS, HIDDEN, MIC, MUSIC, POPUP, ROUND, SCALE, SECOND, SNAP, SWITCHER, TICK, TINT, VOLUME,
+    WEATHER, WIFI,
 };
 use crate::thumbs::{self, Thumbs};
 use crate::tray::{self, TrayIcon};
-use crate::{anim, apps, blit, capture, color, flags, menu, recent, sound, taskbar, tint, zoom};
+use crate::{anim, apps, blit, capture, color, flags, menu, recent, sound, taskbar, theme};
+use crate::{calendar, second, tint, widgets, zoom};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -28,13 +30,13 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 const cls: PCWSTR = w!("GlintDesk");
-const WM_APPBAR: u32 = WM_APP + 21;
+pub const WM_APPBAR: u32 = WM_APP + 21;
 const WM_PANEL_BLUR: u32 = WM_APP + 22;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const MK_CONTROL: usize = 8;
 const HSHELL_FLASH: u32 = 0x8006;
-const bar_h: f32 = 34.0;
-const top_h: f32 = 26.0;
+pub const bar_h: f32 = 34.0;
+pub const top_h: f32 = 26.0;
 
 pub const max_toasts: usize = 3;
 pub const max_rows: usize = 5;
@@ -220,6 +222,11 @@ pub const collar: f32 = 4.0;
 pub const pearl_head: f32 = pearl_rise + collar + 2.0;
 pub const pearl_x: f32 = 2.0;
 
+pub fn on_pearl(l: &BarLayout, x: f32, y: f32) -> bool {
+    let (_, (cx, cy)) = pearl_window(l);
+    (x - cx).powi(2) + (y - cy).powi(2) <= (l.pearl() / 2.0).powi(2)
+}
+
 // size of the pearl's own window, and the pearl's centre inside it
 pub fn pearl_window(l: &BarLayout) -> ((f32, f32), (f32, f32)) {
     let d = l.pearl();
@@ -240,23 +247,24 @@ pub fn panel_h(page: Page) -> f32 {
     match page {
         Page::Main => power_rect(0).bottom + 8.0 - pad,
         Page::Options => flip_rect(HIDDEN).bottom + 8.0 - pad,
+        Page::Look => themes_rect().bottom + 8.0 - pad,
         _ => page_h,
     }
 }
 
-pub fn sliders(page: Page) -> [usize; 2] {
-    if page == Page::Main {
-        [VOLUME, BRIGHTNESS]
-    } else {
-        [SCALE, TICK]
+pub fn sliders(page: Page) -> &'static [usize] {
+    match page {
+        Page::Main => &[VOLUME, BRIGHTNESS],
+        Page::Look => &[GLASS, ROUND, BLUR],
+        _ => &[SCALE, TICK],
     }
 }
 
 pub fn flips(page: Page) -> &'static [usize] {
-    if page == Page::Main {
-        &[WIFI, BLUETOOTH, MIC, GAME]
-    } else {
-        &[AUTOSTART, SWITCHER, SNAP, CLIPS, TINT, DARK, ACCEL, EXTENSIONS, HIDDEN]
+    match page {
+        Page::Main => &[WIFI, BLUETOOTH, MIC, GAME],
+        Page::Look => &[SECOND, POPUP, CLOCK, WEATHER, MUSIC],
+        _ => &[AUTOSTART, SWITCHER, SNAP, CLIPS, TINT, DARK, ACCEL, EXTENSIONS, HIDDEN],
     }
 }
 
@@ -264,13 +272,14 @@ pub fn more_rect() -> Rc {
     rc(pad + set_w - 88.0, pad + 5.0, 80.0, 22.0)
 }
 
-// the ones in options have their name above them
+// outside the main page they have their name above them
 pub fn slider_row(i: usize) -> f32 {
     let top = pad + head_h;
     match i {
         VOLUME => top,
         BRIGHTNESS => top + 32.0,
-        SCALE => top + 16.0,
+        SCALE | GLASS => top + 16.0,
+        BLUR => top + 112.0,
         _ => top + 64.0,
     }
 }
@@ -289,8 +298,14 @@ pub fn flip_rect(i: usize) -> Rc {
         let y = slider_row(BRIGHTNESS) + 40.0 + (n / 2) as f32 * 39.0;
         return rc(pad + 8.0 + (n % 2) as f32 * (w + 6.0), y, w, 33.0);
     }
-    let n = flips(Page::Options).iter().position(|&f| f == i).unwrap_or(0);
-    rc(pad + 8.0, slider_row(TICK) + 42.0 + n as f32 * 36.0, set_w - 16.0, 33.0)
+    let (above, page) =
+        if flips(Page::Look).contains(&i) { (BLUR, Page::Look) } else { (TICK, Page::Options) };
+    let n = flips(page).iter().position(|&f| f == i).unwrap_or(0);
+    rc(pad + 8.0, slider_row(above) + 42.0 + n as f32 * 36.0, set_w - 16.0, 33.0)
+}
+
+pub fn themes_rect() -> Rc {
+    rc(pad + 8.0, flip_rect(MUSIC).bottom + 10.0, set_w - 16.0, 33.0)
 }
 
 // the part of the Wi-Fi and Bluetooth switches that opens their page
@@ -305,10 +320,10 @@ pub fn output_rect() -> Rc {
     rc(t.right + 2.0, t.top + 3.0, 44.0, 26.0)
 }
 
-pub const tools: [Page; 3] = [Page::Network, Page::System, Page::Options];
+pub const tools: [Page; 4] = [Page::Network, Page::System, Page::Look, Page::Options];
 
 pub fn tool_rect(i: usize) -> Rc {
-    let w = (set_w - 28.0) / 3.0;
+    let w = (set_w - 16.0 - 18.0) / 4.0;
     rc(pad + 8.0 + i as f32 * (w + 6.0), flip_rect(GAME).bottom + 6.0, w, 46.0)
 }
 
@@ -426,8 +441,6 @@ struct Desk {
     sett_open: bool,
     sett_back: Option<Backdrop>,
     drag: Option<usize>,
-    // the panel hangs under the clock instead of the bell
-    panel_left: bool,
     opening: Option<(HWND, Instant)>,
     closing: Vec<(HWND, Instant)>,
     hover_at: Instant,
@@ -463,6 +476,8 @@ struct Desk {
     scale: f32,
     rect: RECT,
     wall: Option<apps::Icon>,
+    // on the other monitors
+    walls: Vec<(RECT, Option<apps::Icon>)>,
     top_rect: RECT,
     top_back: Option<Backdrop>,
     top_appbar: bool,
@@ -476,7 +491,7 @@ struct Desk {
 }
 
 // what we know about the app behind an icon
-struct AppInfo {
+pub struct AppInfo {
     wins: Vec<isize>,
     // the pin's key and what it opens
     pin: Option<(String, String)>,
@@ -486,7 +501,7 @@ struct AppInfo {
 }
 
 impl AppInfo {
-    fn new(item: &BarItem, sounds: &[Sound]) -> Self {
+    pub fn new(item: &BarItem, sounds: &[Sound]) -> Self {
         let win = item.wins.first();
         let exe = win.map(|w| w.exe.clone()).unwrap_or_default();
         let mut ids: Vec<String> = item.pin.iter().map(|p| p.aumid.clone()).collect();
@@ -535,7 +550,7 @@ fn sound_of<'a>(item: &BarItem, sounds: &'a [Sound]) -> Option<&'a Sound> {
 }
 
 // these can pump messages, so they run after the borrow ends
-enum Act {
+pub enum Act {
     Launcher,
     Focus(isize),
     Show(isize),
@@ -546,14 +561,25 @@ enum Act {
     AppMenu(AppInfo),
     Menu,
     Quick,
-    // true when it hangs under the clock
-    Panel(bool),
+    Panel,
+    Calendar,
     Open(String),
     Access,
     Tray(TrayIcon, u32),
     Power(usize),
     TrayBox,
     Uri(&'static str),
+}
+
+// what the bars on other monitors need to know
+#[derive(Clone, Default)]
+pub struct News {
+    // false while another program has the taskbar
+    pub ready: bool,
+    pub snap: Snap,
+    pub calls: HashMap<isize, Instant>,
+    pub progress: HashMap<isize, (u32, f32)>,
+    pub sounds: Vec<Sound>,
 }
 
 thread_local! {
@@ -601,6 +627,22 @@ pub fn scale_at(p: POINT) -> f32 {
         let _ = GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
     }
     dx as f32 / 96.0 * zoom::get()
+}
+
+unsafe extern "system" fn add_monitor(_: HMONITOR, _: HDC, r: *mut RECT, list: LPARAM) -> BOOL {
+    (*(list.0 as *mut Vec<RECT>)).push(*r);
+    true.into()
+}
+
+pub fn other_monitors() -> Vec<RECT> {
+    let mut out: Vec<RECT> = Vec::new();
+    unsafe {
+        let list = LPARAM(&mut out as *mut _ as isize);
+        let _ = EnumDisplayMonitors(None, None, Some(add_monitor), list);
+    }
+    let main = primary().0;
+    out.retain(|m| *m != main);
+    out
 }
 
 // the main monitor and its scale
@@ -664,63 +706,12 @@ impl Desk {
         self.notes.iter().filter(|n| !self.cleared.contains(&n.id)).cloned().collect()
     }
 
-    // Reserve a strip along one edge and return it. Asking again for the strip we
-    // already hold does nothing, otherwise our two bars would nudge each other forever.
-    fn reserve(
-        hwnd: HWND,
-        edge: u32,
-        height: i32,
-        mon: &RECT,
-        joined: &mut bool,
-        current: RECT,
-    ) -> RECT {
-        let mut d = APPBARDATA {
-            cbSize: size_of::<APPBARDATA>() as u32,
-            hWnd: hwnd,
-            uCallbackMessage: WM_APPBAR,
-            uEdge: edge,
-            ..Default::default()
-        };
-        unsafe {
-            let fresh = !*joined;
-            if fresh {
-                SHAppBarMessage(ABM_NEW, &mut d);
-                *joined = true;
-            }
-            d.rc = match edge {
-                ABE_TOP => RECT { bottom: mon.top + height, ..*mon },
-                _ => RECT { top: mon.bottom - height, ..*mon },
-            };
-            SHAppBarMessage(ABM_QUERYPOS, &mut d);
-            match edge {
-                ABE_TOP => d.rc.bottom = d.rc.top + height,
-                _ => d.rc.top = d.rc.bottom - height,
-            }
-            if fresh || d.rc != current {
-                SHAppBarMessage(ABM_SETPOS, &mut d);
-            }
-        }
-        d.rc
-    }
-
-    fn release(hwnd: HWND, joined: &mut bool) {
-        if std::mem::take(joined) {
-            let mut d = APPBARDATA {
-                cbSize: size_of::<APPBARDATA>() as u32,
-                hWnd: hwnd,
-                ..Default::default()
-            };
-            unsafe { SHAppBarMessage(ABM_REMOVE, &mut d) };
-        }
-    }
-
     fn place(&mut self) {
         let (mon, scale) = primary();
         let (old, old_top) = (self.rect, self.top_rect);
         self.scale = scale;
         let (top_px, bar_px) = (self.px(top_h), self.px(bar_h));
-        self.top_rect =
-            Self::reserve(self.top, ABE_TOP, top_px, &mon, &mut self.top_appbar, old_top);
+        self.top_rect = reserve(self.top, ABE_TOP, top_px, &mon, &mut self.top_appbar, old_top);
         // windows only keeps space for its taskbar when auto-hide is off
         let kept = taskbar::rect().filter(|r| {
             self.replace
@@ -732,10 +723,10 @@ impl Desk {
         self.rect = match kept {
             Some(r) => {
                 // explorer won't give that space back, so fill it
-                Self::release(self.bar, &mut self.appbar);
+                release(self.bar, &mut self.appbar);
                 RECT { top: r.top.min(mon.bottom - bar_px), ..mon }
             }
-            None => Self::reserve(self.bar, ABE_BOTTOM, bar_px, &mon, &mut self.appbar, old),
+            None => reserve(self.bar, ABE_BOTTOM, bar_px, &mon, &mut self.appbar, old),
         };
         if self.rect != old || self.top_rect != old_top {
             self.slice_wallpaper(&mon);
@@ -775,6 +766,8 @@ impl Desk {
         self.draw_bar();
         self.draw_pearl();
         self.draw_top();
+        second::tell();
+        widgets::tell();
     }
 
     fn draw_pearl(&mut self) {
@@ -798,7 +791,7 @@ impl Desk {
         let Ok(s) = Surface::new(w, h) else { return };
         let hover = self.drag.map(Hit::Slider).or(self.hover);
         let back = self.sett_back.as_ref();
-        let drawn = if matches!(self.page, Page::Main | Page::Options) {
+        let drawn = if self.page.is_form() {
             self.renderer.draw_settings(&s, self.scale, back, self.page, &self.state, hover)
         } else {
             let v = PageView { page: self.page, info: &self.info, first: self.first, hover };
@@ -845,11 +838,21 @@ impl Desk {
             return self.draw_settings();
         }
         self.state.sliders[i] = Some(v);
-        if i == TICK {
+        if i >= GLASS {
+            theme::set(i - GLASS, v);
+            self.draw_bars();
+        } else if i == TICK {
             sound::set_level(v);
         } else {
             let _ = self.cmd.send(Cmd::Slide(i, v));
         }
+        self.draw_settings();
+    }
+
+    fn restyle(&mut self) {
+        self.state.sliders[GLASS..].copy_from_slice(&theme::sliders());
+        self.slice_wallpaper(&primary().0);
+        self.draw_bars();
         self.draw_settings();
     }
 
@@ -859,7 +862,7 @@ impl Desk {
         self.first = 0;
         self.hover = None;
         let _ = self.ask.send(Ask::Open(page));
-        if matches!(page, Page::Main | Page::Options) {
+        if page.is_form() {
             let _ = self.cmd.send(Cmd::Refresh);
         }
         self.draw_settings();
@@ -958,6 +961,10 @@ impl Desk {
         if i == TICK {
             sound::save_level();
             sound::tick();
+        }
+        if i >= GLASS {
+            theme::save();
+            self.restyle();
         }
         if let (SCALE, Some(v)) = (i, self.state.sliders[i]) {
             self.set_zoom(zoom::from_slider(v));
@@ -1311,6 +1318,7 @@ impl Desk {
         if !self.snap.fullscreen {
             self.draw_bar();
         }
+        second::tell();
     }
 
     fn say(&mut self, s: String) {
@@ -1333,11 +1341,7 @@ impl Desk {
             return None;
         }
         let items = pins::items(&self.snap, &self.pins, &self.order);
-        let wins = &items.get(i)?.wins;
-        let now = unsafe { GetForegroundWindow() }.0 as isize;
-        let at = wins.iter().position(|w| w.hwnd == now);
-        let to = next_window(wins.len(), at, -notches)?;
-        Some(Act::Show(wins[to].hwnd))
+        scrolled(&items.get(i)?.wins, notches)
     }
 
     fn change_volume(&mut self, i: usize, by: f32) {
@@ -1373,6 +1377,18 @@ impl Desk {
             let _ = ShowWindow(self.card, SW_SHOWNOACTIVATE);
             SetTimer(Some(self.bar), 3, 15, None);
         }
+    }
+
+    fn play_pause(&mut self) {
+        // show it now, the real state comes in a moment
+        if let Some(m) = &mut self.media {
+            m.position = m.now();
+            m.at = Instant::now();
+            m.playing = !m.playing;
+        }
+        let _ = self.media_cmd.send(media::Cmd::Toggle);
+        self.draw_card();
+        self.draw_top();
     }
 
     fn close_card(&mut self) {
@@ -1432,10 +1448,7 @@ impl Desk {
     }
 
     fn draw_panel(&mut self) {
-        let (mut at, w, h) = self.corner(panel_size());
-        if self.panel_left {
-            at.x = self.top_rect.left;
-        }
+        let (at, w, h) = self.corner(panel_size());
         if self.panel_back.is_none() {
             self.panel_back = capture(at, w, h);
         }
@@ -1561,6 +1574,7 @@ impl Desk {
                     self.wall = picture;
                     self.slice_wallpaper(&primary().0);
                 }
+                Feed::Walls(list) => self.walls = list,
                 Feed::Tray(t) => self.tray = t,
                 Feed::Settings(s) => {
                     if self.drag.is_none() {
@@ -1654,11 +1668,7 @@ impl Desk {
                 y,
             )
         } else if hwnd == self.pearl {
-            let l = self.layout();
-            let d = l.pearl();
-            let (_, (cx, cy)) = pearl_window(&l);
-            let inside = (x - cx).powi(2) + (y - cy).powi(2) <= (d / 2.0).powi(2);
-            inside.then_some(Hit::Launcher)
+            on_pearl(&self.layout(), x, y).then_some(Hit::Launcher)
         } else if hwnd == self.card {
             let buttons = [Hit::Previous, Hit::Play, Hit::Next];
             if let Some(i) = (0..3).find(|&i| hit(&media_button(i), x, y)) {
@@ -1683,7 +1693,7 @@ impl Desk {
             if hit(&more_rect(), x, y) {
                 return Some(Hit::More);
             }
-            if !matches!(self.page, Page::Main | Page::Options) {
+            if !self.page.is_form() {
                 return (0..items_visible(self.page))
                     .find(|&i| hit(&item_rect(self.page, i), x, y))
                     .map(|i| i + self.first)
@@ -1691,13 +1701,16 @@ impl Desk {
                     .map(Hit::Item);
             }
             let s = &self.state;
-            for i in sliders(self.page).into_iter().filter(|&i| s.sliders[i].is_some()) {
+            for &i in sliders(self.page).iter().filter(|&&i| s.sliders[i].is_some()) {
                 if hit(&slider_track(i), x, y) {
                     return Some(Hit::Slider(i));
                 }
                 if [VOLUME, SCALE].contains(&i) && hit(&slider_icon(i), x, y) {
                     return Some(Hit::SliderIcon(i));
                 }
+            }
+            if self.page == Page::Look && hit(&themes_rect(), x, y) {
+                return Some(Hit::Goto(Page::Themes));
             }
             if self.page == Page::Main {
                 if hit(&output_rect(), x, y) {
@@ -1810,6 +1823,15 @@ impl Desk {
                     self.set_tint(on);
                     return None;
                 }
+                if i >= CLOCK {
+                    widgets::set(i - CLOCK, on);
+                    return None;
+                }
+                if i == SECOND {
+                    flags::SECOND.set(on);
+                    second::tell();
+                    return None;
+                }
                 let _ = self.cmd.send(Cmd::Toggle(i, on));
                 None
             }
@@ -1820,11 +1842,23 @@ impl Desk {
                 None
             }
             Hit::Back => {
-                self.go(Page::Main);
+                self.go(if self.page == Page::Themes { Page::Look } else { Page::Main });
                 None
             }
             Hit::Item(i) => match self.info.items.get(i)?.act.clone() {
                 Do::Open(uri) => Some(Act::Uri(uri)),
+                Do::Theme(text) => {
+                    theme::apply(&text);
+                    self.restyle();
+                    let _ = self.ask.send(Ask::Open(Page::Themes));
+                    None
+                }
+                Do::KeepTheme => {
+                    theme::keep();
+                    let _ = self.ask.send(Ask::Open(Page::Themes));
+                    None
+                }
+                Do::ThemeFolder => Some(Act::Start(theme::folder()?.to_string_lossy().into())),
                 act => {
                     let _ = self.ask.send(Ask::Act(act));
                     self.info.note = "Working...".into();
@@ -1856,15 +1890,7 @@ impl Desk {
             }
             Hit::ThumbClose(i) => Some(Act::Close(self.thumbs.as_ref()?.wins.get(i)?.hwnd)),
             Hit::Media | Hit::Play => {
-                // show it now, the real state comes in a moment
-                if let Some(m) = &mut self.media {
-                    m.position = m.now();
-                    m.at = Instant::now();
-                    m.playing = !m.playing;
-                }
-                let _ = self.media_cmd.send(media::Cmd::Toggle);
-                self.draw_card();
-                self.draw_top();
+                self.play_pause();
                 None
             }
             Hit::Previous => {
@@ -1898,8 +1924,8 @@ impl Desk {
             }
             Hit::Tray(i) => Some(Act::Tray(self.tray.get(i)?.clone(), WM_LBUTTONUP)),
             Hit::Quick => Some(Act::Quick),
-            Hit::Bell => Some(Act::Panel(false)),
-            Hit::Clock => Some(Act::Panel(true)),
+            Hit::Bell => Some(Act::Panel),
+            Hit::Clock => Some(Act::Calendar),
             Hit::Toast(i) => {
                 let n = self.toasts.remove(i).0;
                 self.hover = None;
@@ -1922,6 +1948,61 @@ impl Desk {
             }
         }
     }
+}
+
+// Reserve a strip along one edge and return it. Asking again for the strip we
+// already hold does nothing, otherwise our two bars would nudge each other forever.
+pub fn reserve(
+    hwnd: HWND,
+    edge: u32,
+    height: i32,
+    mon: &RECT,
+    joined: &mut bool,
+    current: RECT,
+) -> RECT {
+    let mut d = APPBARDATA {
+        cbSize: size_of::<APPBARDATA>() as u32,
+        hWnd: hwnd,
+        uCallbackMessage: WM_APPBAR,
+        uEdge: edge,
+        ..Default::default()
+    };
+    unsafe {
+        let fresh = !*joined;
+        if fresh {
+            SHAppBarMessage(ABM_NEW, &mut d);
+            *joined = true;
+        }
+        d.rc = match edge {
+            ABE_TOP => RECT { bottom: mon.top + height, ..*mon },
+            _ => RECT { top: mon.bottom - height, ..*mon },
+        };
+        SHAppBarMessage(ABM_QUERYPOS, &mut d);
+        match edge {
+            ABE_TOP => d.rc.bottom = d.rc.top + height,
+            _ => d.rc.top = d.rc.bottom - height,
+        }
+        if fresh || d.rc != current {
+            SHAppBarMessage(ABM_SETPOS, &mut d);
+        }
+    }
+    d.rc
+}
+
+pub fn release(hwnd: HWND, joined: &mut bool) {
+    if std::mem::take(joined) {
+        let mut d =
+            APPBARDATA { cbSize: size_of::<APPBARDATA>() as u32, hWnd: hwnd, ..Default::default() };
+        unsafe { SHAppBarMessage(ABM_REMOVE, &mut d) };
+    }
+}
+
+// the window to switch to after scrolling over an icon
+pub fn scrolled(wins: &[&Win], notches: i32) -> Option<Act> {
+    let now = unsafe { GetForegroundWindow() }.0 as isize;
+    let at = wins.iter().position(|w| w.hwnd == now);
+    let to = next_window(wins.len(), at, -notches)?;
+    Some(Act::Show(wins[to].hwnd))
 }
 
 // the one to show after scrolling, from the one in use. None when it wouldn't change
@@ -1976,13 +2057,27 @@ fn watch_wallpaper(tx: Sender<Feed>, target: isize) {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         }
-        let mut last = None;
-        loop {
-            let (mon, _) = primary();
-            let path = wallpaper_path(&mon);
+        let look = |mon: &RECT| {
+            let path = wallpaper_path(mon);
             let saved = path.as_ref().and_then(|p| std::fs::metadata(p).ok()?.modified().ok());
-            let plain = unsafe { GetSysColor(COLOR_DESKTOP) };
-            let now = Some((path, saved, plain));
+            (path, saved, unsafe { GetSysColor(COLOR_DESKTOP) })
+        };
+        let (mut last, mut last_others) = (None, Vec::new());
+        loop {
+            let others: Vec<_> = other_monitors().into_iter().map(|m| (m, look(&m))).collect();
+            if others != last_others {
+                let list = others.iter().map(|o| (o.0, load_wallpaper(&o.0))).collect();
+                last_others = others;
+                if tx.send(Feed::Walls(list)).is_err() {
+                    return;
+                }
+                unsafe {
+                    let _ =
+                        PostMessageW(Some(HWND(target as *mut _)), WM_FEED, WPARAM(0), LPARAM(0));
+                }
+            }
+            let (mon, _) = primary();
+            let now = Some(look(&mon));
             if now != last {
                 last = now;
                 let picture = load_wallpaper(&mon);
@@ -2022,7 +2117,7 @@ pub fn slice(pic: &apps::Icon, mon: &RECT, bar: &RECT) -> Backdrop {
     b
 }
 
-fn set_alpha(hwnd: HWND, alpha: u8) {
+pub fn set_alpha(hwnd: HWND, alpha: u8) {
     unsafe {
         let blend = BLENDFUNCTION {
             BlendOp: AC_SRC_OVER as u8,
@@ -2091,6 +2186,50 @@ pub fn windows() -> Vec<Win> {
     with(|d| d.snap.wins.clone()).unwrap_or_default()
 }
 
+// where the calendar hangs, and how big things are there
+pub fn below_clock() -> Option<(POINT, f32)> {
+    with(|d| (POINT { x: d.top_rect.left, y: d.top_rect.bottom }, d.scale))
+}
+
+pub fn news() -> Option<News> {
+    with(|d| News {
+        ready: d.replace,
+        snap: d.snap.clone(),
+        calls: d.calls.clone(),
+        progress: d.progress.clone(),
+        sounds: d.sounds.clone(),
+    })
+}
+
+pub fn media() -> Option<Media> {
+    with(|d| d.media.clone()).flatten()
+}
+
+pub fn play_pause() {
+    with(|d| {
+        d.play_pause();
+        widgets::tell();
+    });
+}
+
+// the blurred wallpaper behind this part of the screen
+pub fn backdrop(r: &RECT) -> Option<Backdrop> {
+    let mon = monitor(POINT { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 }).rcMonitor;
+    with(|d| {
+        let other = d.walls.iter().find(|w| w.0 == mon);
+        let picture = match other {
+            Some(w) => w.1.as_ref(),
+            None => d.wall.as_ref(),
+        };
+        picture.map(|p| slice(p, &mon, r))
+    })
+    .flatten()
+}
+
+pub fn accent() -> Option<u32> {
+    with(|d| d.accent).flatten()
+}
+
 pub fn fullscreen() -> bool {
     with(|d| d.snap.fullscreen).unwrap_or(false)
 }
@@ -2129,7 +2268,7 @@ fn tell_launcher(msg: u32) {
     }
 }
 
-fn run(act: Option<Act>) {
+pub fn run(act: Option<Act>) {
     match act {
         None => {}
         Some(Act::Launcher) => tell_launcher(crate::WM_TOGGLE),
@@ -2209,13 +2348,13 @@ fn run(act: Option<Act>) {
             close_panel();
             apps::open("ms-settings:privacy-notifications");
         }
-        Some(Act::Panel(left)) => {
+        Some(Act::Calendar) => calendar::toggle(),
+        Some(Act::Panel) => {
             if with(|d| d.panel_open).unwrap_or(false) {
                 return close_panel();
             }
             if let Some(h) = with(|d| {
                 d.panel_open = true;
-                d.panel_left = left;
                 d.panel_back = None;
                 d.fade_in(d.panel);
                 d.toasts.clear();
@@ -2579,7 +2718,6 @@ pub fn start(instance: HINSTANCE) -> Result<()> {
             sett_open: false,
             sett_back: None,
             drag: None,
-            panel_left: false,
             opening: None,
             closing: Vec::new(),
             hover_at: Instant::now(),
@@ -2610,6 +2748,7 @@ pub fn start(instance: HINSTANCE) -> Result<()> {
             scale: 1.0,
             rect: RECT::default(),
             wall: None,
+            walls: Vec::new(),
             top_rect: RECT::default(),
             top_back: None,
             top_appbar: false,
@@ -2646,8 +2785,8 @@ pub fn start(instance: HINSTANCE) -> Result<()> {
 pub fn stop() {
     with(|d| {
         d.untint_windows();
-        Desk::release(d.bar, &mut d.appbar);
-        Desk::release(d.top, &mut d.top_appbar);
+        release(d.bar, &mut d.appbar);
+        release(d.top, &mut d.top_appbar);
         if d.replace {
             taskbar::restore();
         }
@@ -2700,9 +2839,12 @@ mod tests {
 
     #[test]
     fn settings_parts_never_overlap() {
-        for page in [Page::Main, Page::Options] {
+        for page in [Page::Main, Page::Options, Page::Look] {
             let mut all = vec![more_rect()];
-            all.extend(sliders(page).into_iter().flat_map(|i| [slider_icon(i), slider_track(i)]));
+            all.extend(sliders(page).iter().flat_map(|&i| [slider_icon(i), slider_track(i)]));
+            if page == Page::Look {
+                all.push(themes_rect());
+            }
             all.extend(flips(page).iter().map(|&i| flip_rect(i)));
             if page == Page::Main {
                 all.push(output_rect());
@@ -2727,11 +2869,12 @@ mod tests {
 
     #[test]
     fn every_setting_is_on_one_page() {
+        let forms = [Page::Main, Page::Options, Page::Look];
         for i in 0..max_toggles {
-            assert!(flips(Page::Main).contains(&i) != flips(Page::Options).contains(&i));
+            assert_eq!(forms.iter().filter(|&&p| flips(p).contains(&i)).count(), 1);
         }
         for i in 0..max_sliders {
-            assert!(sliders(Page::Main).contains(&i) != sliders(Page::Options).contains(&i));
+            assert_eq!(forms.iter().filter(|&&p| sliders(p).contains(&i)).count(), 1);
         }
     }
 
@@ -2769,7 +2912,9 @@ mod tests {
 
     #[test]
     fn pages_fit_the_panel() {
-        for page in [Page::Wifi, Page::Bluetooth, Page::Sound, Page::Network, Page::System] {
+        let lists =
+            [Page::Themes, Page::Wifi, Page::Bluetooth, Page::Sound, Page::Network, Page::System];
+        for page in lists {
             let n = items_visible(page);
             assert!(n >= 5, "{page:?} {n}");
             assert!(item_rect(page, n - 1).bottom <= note_rect().top);

@@ -1,6 +1,8 @@
 // detects a lone Windows-key tap. Every shortcut that uses Win passes through.
-// It also takes Alt+Tab, and the number keys while a window is dragged with Shift
+// It also takes Alt+Tab, the volume keys, and the number keys while a window is
+// dragged with Shift
 
+use crate::popup::{self, Key};
 use crate::{desk, flags, snap, switcher};
 use std::cell::{Cell, RefCell};
 use windows::Win32::Foundation::*;
@@ -63,8 +65,26 @@ fn mask() {
     unsafe { SendInput(&seq, size_of::<INPUT>() as i32) };
 }
 
+fn volume_key(vk: VIRTUAL_KEY) -> Option<Key> {
+    let bright = held(VK_CONTROL);
+    Some(match vk {
+        VK_VOLUME_MUTE => Key::Mute,
+        VK_VOLUME_UP if bright => Key::Brightness(0.05),
+        VK_VOLUME_DOWN if bright => Key::Brightness(-0.05),
+        VK_VOLUME_UP => Key::Volume(0.02),
+        VK_VOLUME_DOWN => Key::Volume(-0.02),
+        _ => return None,
+    })
+}
+
 // true when the key is ours and nobody else should see it
 fn take(vk: VIRTUAL_KEY, is_down: bool, alt: bool) -> bool {
+    if let Some(key) = volume_key(vk).filter(|_| flags::POPUP.get()) {
+        if is_down {
+            popup::press(key);
+        }
+        return true;
+    }
     if SWITCHING.get() {
         if !is_down {
             if [VK_LMENU, VK_RMENU, VK_MENU].contains(&vk) {

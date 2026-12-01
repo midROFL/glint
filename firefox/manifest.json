@@ -1,0 +1,15 @@
+{
+  "manifest_version": 2,
+  "name": "Glint colors",
+  "version": "1.0",
+  "description": "Gives Firefox the colors Glint takes from your wallpaper.",
+  "permissions": ["theme", "nativeMessaging"],
+  "background": { "scripts": ["colors.js"] },
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "glint@midrofl.github.io",
+      "strict_min_version": "140.0",
+      "data_collection_permissions": { "required": ["none"] }
+    }
+  }
+}

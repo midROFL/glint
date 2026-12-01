@@ -1,6 +1,7 @@
 // runs on its own thread, and only while a page is open
 
 use crate::feed::{exe_path, Feed, WM_FEED};
+use crate::theme;
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -33,6 +34,8 @@ pub const max_points: usize = 60;
 pub enum Page {
     Main,
     Options,
+    Look,
+    Themes,
     Wifi,
     Bluetooth,
     Sound,
@@ -41,10 +44,17 @@ pub enum Page {
 }
 
 impl Page {
+    // the ones with sliders and switches instead of a list
+    pub fn is_form(self) -> bool {
+        matches!(self, Page::Main | Page::Options | Page::Look)
+    }
+
     pub fn title(self) -> &'static str {
         match self {
             Page::Main => "Settings",
             Page::Options => "Options",
+            Page::Look => "Look",
+            Page::Themes => "Themes",
             Page::Wifi => "Wi-Fi",
             Page::Bluetooth => "Bluetooth",
             Page::Sound => "Play sound on",
@@ -56,6 +66,7 @@ impl Page {
     pub fn uri(self) -> &'static str {
         match self {
             Page::Main | Page::Options => "ms-settings:",
+            Page::Look | Page::Themes => "ms-settings:personalization",
             Page::Wifi => "ms-settings:network-wifi",
             Page::Bluetooth => "ms-settings:bluetooth",
             Page::Sound => "ms-settings:sound",
@@ -73,6 +84,9 @@ pub enum Do {
     ConnectBt(u64),
     DisconnectBt(u64),
     PlayOn(String),
+    Theme(String),
+    KeepTheme,
+    ThemeFolder,
     Open(&'static str),
 }
 
@@ -254,8 +268,7 @@ fn outputs() -> Info {
             for i in 0..found.GetCount()? {
                 let d = found.Item(i)?;
                 let id = take(d.GetId()?);
-                let name = d.OpenPropertyStore(STGM_READ)?.GetValue(&PKEY_Device_FriendlyName)?;
-                let name = PropVariantToStringAlloc(&name).map(take)?;
+                let name = friendly_name(&d)?;
                 let on = id == now;
                 let mut item = Item::new("\u{E7F5}", name, if on { "In use" } else { "" });
                 item.on = on;
@@ -267,6 +280,21 @@ fn outputs() -> Info {
     let items = list().unwrap_or_default();
     let note = if items.is_empty() { "No sound outputs".into() } else { String::new() };
     Info { items, note, ..Default::default() }
+}
+
+fn friendly_name(d: &IMMDevice) -> Result<String> {
+    unsafe {
+        let name = d.OpenPropertyStore(STGM_READ)?.GetValue(&PKEY_Device_FriendlyName)?;
+        PropVariantToStringAlloc(&name).map(take)
+    }
+}
+
+// what sound plays on now
+pub fn output_name() -> Result<String> {
+    unsafe {
+        let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        friendly_name(&all.GetDefaultAudioEndpoint(eRender, eConsole)?)
+    }
 }
 
 fn take(p: PWSTR) -> String {
@@ -669,6 +697,19 @@ fn system(last: &mut (u64, u64)) -> Info {
     Info { items, ..Default::default() }
 }
 
+fn themes() -> Info {
+    let mut items: Vec<Item> = Vec::new();
+    for (name, text) in theme::list() {
+        let on = theme::in_use(&text);
+        let mut i = Item::new("\u{E790}", name, if on { "In use" } else { "" });
+        i.on = on;
+        items.push(i.act("Use this", Do::Theme(text)));
+    }
+    items.push(Item::new("\u{E74E}", "Save this look", "").act("Save", Do::KeepTheme));
+    items.push(Item::new("\u{E8B7}", "Themes folder", "").act("Open", Do::ThemeFolder));
+    Info { items, ..Default::default() }
+}
+
 pub fn watch(tx: Sender<Feed>, target: isize) -> Sender<Ask> {
     let (send, rx) = channel::<Ask>();
     std::thread::spawn(move || {
@@ -684,7 +725,7 @@ pub fn watch(tx: Sender<Feed>, target: isize) -> Sender<Ask> {
         loop {
             // sleep until asked while no page needs info
             let wait = match page {
-                Page::Main | Page::Options => Duration::from_secs(3600),
+                p if p.is_form() => Duration::from_secs(3600),
                 Page::Network | Page::System => Duration::from_millis(1000),
                 _ => Duration::from_millis(2500),
             };
@@ -721,7 +762,8 @@ pub fn watch(tx: Sender<Feed>, target: isize) -> Sender<Ask> {
                 Err(RecvTimeoutError::Disconnected) => return,
             }
             let mut info = match page {
-                Page::Main | Page::Options => continue,
+                Page::Main | Page::Options | Page::Look => continue,
+                Page::Themes => themes(),
                 Page::Sound => outputs(),
                 Page::Wifi => wifi(),
                 Page::Bluetooth => bluetooth(),

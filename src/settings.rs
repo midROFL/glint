@@ -1,7 +1,7 @@
 // all of it runs on a worker thread: monitors and radios can be slow to answer
 
 use crate::feed::{Feed, WM_FEED};
-use crate::{autostart, flags, sound, zoom};
+use crate::{autostart, flags, sound, theme, zoom};
 use std::sync::mpsc::{channel, Sender};
 use windows::core::*;
 use windows::Devices::Radios::{Radio, RadioAccessStatus, RadioKind, RadioState};
@@ -15,16 +15,28 @@ use windows::Win32::System::Registry::*;
 use windows::Win32::UI::Shell::{SHChangeNotify, SHCNE_ASSOCCHANGED, SHCNF_IDLIST};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-pub const max_sliders: usize = 4;
+pub const max_sliders: usize = 7;
 pub const VOLUME: usize = 0;
 pub const BRIGHTNESS: usize = 1;
 pub const TICK: usize = 2;
 pub const SCALE: usize = 3;
-pub const slider_glyphs: [&str; max_sliders] = ["\u{E767}", "\u{E706}", "\u{E8D6}", "\u{E71E}"];
-pub const slider_names: [&str; max_sliders] =
-    ["Volume", "Brightness", "Tick sound", "Interface size"];
+// from here on they belong to the theme, in its order
+pub const GLASS: usize = 4;
+pub const ROUND: usize = 5;
+pub const BLUR: usize = 6;
+pub const slider_glyphs: [&str; max_sliders] =
+    ["\u{E767}", "\u{E706}", "\u{E8D6}", "\u{E71E}", "\u{E790}", "\u{E71A}", "\u{E7B3}"];
+pub const slider_names: [&str; max_sliders] = [
+    "Volume",
+    "Brightness",
+    "Tick sound",
+    "Interface size",
+    "Glass darkness",
+    "Round corners",
+    "Blur",
+];
 
-pub const max_toggles: usize = 13;
+pub const max_toggles: usize = 18;
 pub const WIFI: usize = 0;
 pub const BLUETOOTH: usize = 1;
 pub const MIC: usize = 2;
@@ -39,6 +51,12 @@ pub const TINT: usize = 9;
 pub const SWITCHER: usize = 10;
 pub const SNAP: usize = 11;
 pub const CLIPS: usize = 12;
+pub const SECOND: usize = 13;
+pub const POPUP: usize = 14;
+// the widgets, in their own order
+pub const CLOCK: usize = 15;
+pub const WEATHER: usize = 16;
+pub const MUSIC: usize = 17;
 pub const toggle_look: [(&str, &str); max_toggles] = [
     ("\u{E701}", "Wi-Fi"),
     ("\u{E702}", "Bluetooth"),
@@ -53,6 +71,11 @@ pub const toggle_look: [(&str, &str); max_toggles] = [
     ("\u{E7C4}", "Glass Alt+Tab"),
     ("\u{E740}", "Shift-drag snapping"),
     ("\u{E77F}", "Clipboard history"),
+    ("\u{E7F4}", "Taskbar on other monitors"),
+    ("\u{E767}", "Volume popup"),
+    ("\u{E823}", "Clock on the desktop"),
+    ("\u{E753}", "Weather on the desktop"),
+    ("\u{E8D6}", "Music on the desktop"),
 ];
 
 // `None` means this PC doesn't have it.
@@ -97,6 +120,19 @@ pub fn flip_mute() {
     }
 }
 
+pub fn volume() -> (Option<f32>, bool) {
+    let now = endpoint(eRender).and_then(|e| unsafe { e.GetMasterVolumeLevelScalar() });
+    (now.ok(), muted(eRender).unwrap_or(false))
+}
+
+pub fn nudge_volume(by: f32) {
+    let Some(now) = volume().0 else { return };
+    if by > 0.0 {
+        set_muted(eRender, false);
+    }
+    slide(VOLUME, (now + by).clamp(0.0, 1.0));
+}
+
 // ---- brightness, over the monitor cable ----
 
 fn with_monitor<R>(f: impl FnOnce(HANDLE) -> Option<R>) -> Option<R> {
@@ -130,6 +166,13 @@ fn set_brightness(v: f32) {
         unsafe { SetMonitorBrightness(h, lo + (v * (hi - lo) as f32).round() as u32) };
         Some(())
     });
+}
+
+// the new brightness
+pub fn nudge_brightness(by: f32) -> Option<f32> {
+    let v = (brightness()? + by).clamp(0.0, 1.0);
+    set_brightness(v);
+    Some(v)
 }
 
 // ---- radios ----
@@ -255,6 +298,12 @@ fn read() -> State {
     s.toggles[SWITCHER] = Some(flags::SWITCHER.get());
     s.toggles[SNAP] = Some(flags::SNAP.get());
     s.toggles[CLIPS] = Some(flags::CLIPS.get());
+    s.toggles[SECOND] = Some(flags::SECOND.get());
+    s.toggles[POPUP] = Some(flags::POPUP.get());
+    s.toggles[CLOCK] = Some(flags::CLOCK.get());
+    s.toggles[WEATHER] = Some(flags::WEATHER.get());
+    s.toggles[MUSIC] = Some(flags::MUSIC.get());
+    s.sliders[GLASS..].copy_from_slice(&theme::sliders());
     s
 }
 
@@ -291,6 +340,7 @@ fn toggle(which: usize, on: bool) {
         SWITCHER => flags::SWITCHER.set(on),
         SNAP => flags::SNAP.set(on),
         CLIPS => flags::CLIPS.set(on),
+        POPUP => flags::POPUP.set(on),
         EXTENSIONS => {
             set(explorer, w!("HideFileExt"), !on as u32);
             refresh_folders();
@@ -364,7 +414,7 @@ mod tests {
             Cmd::Slide(VOLUME, 0.9),
             Cmd::Slide(BRIGHTNESS, 0.5),
         ]);
-        assert_eq!(latest, [Some(0.9), Some(0.5), None, None]);
+        assert_eq!(latest, [Some(0.9), Some(0.5), None, None, None, None, None]);
         assert_eq!(rest.len(), 1);
     }
 }

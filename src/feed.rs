@@ -70,6 +70,8 @@ pub enum Feed {
     Settings(crate::settings::State),
     // the wallpaper picture, if there is one, and the color to use
     Wall(Option<Icon>, Option<u32>),
+    // the same for the other monitors
+    Walls(Vec<(RECT, Option<Icon>)>),
     Page(crate::links::Page, crate::links::Info),
     Media(Option<crate::media::Media>),
     Pins(Vec<crate::pins::Pin>, Vec<String>),
@@ -121,7 +123,7 @@ fn belongs_on_bar(h: HWND) -> Option<(u32, String)> {
         }
         let mut pid = 0;
         GetWindowThreadProcessId(h, Some(&mut pid));
-        if pid == GetCurrentProcessId() || matches!(class_of(h).as_str(), "Progman" | "WorkerW") {
+        if pid == GetCurrentProcessId() || is_desktop(h) {
             return None;
         }
         let mut b = [0u16; 256];
@@ -202,10 +204,12 @@ fn identity(h: HWND, pid: u32) -> (String, String, String) {
     let app = [&id, &exe].into_iter().find(|s| !s.is_empty()).cloned();
     (app.unwrap_or_else(|| format!("pid-{pid}")), id, exe)
 }
+pub fn is_desktop(h: HWND) -> bool {
+    matches!(class_of(h).as_str(), "Progman" | "WorkerW")
+}
+
 fn is_fullscreen(h: HWND) -> bool {
-    if h.is_invalid()
-        || matches!(class_of(h).as_str(), "Progman" | "WorkerW" | "XamlExplorerHostIslandWindow")
-    {
+    if h.is_invalid() || is_desktop(h) || class_of(h) == "XamlExplorerHostIslandWindow" {
         return false;
     }
     unsafe {
@@ -214,12 +218,14 @@ fn is_fullscreen(h: HWND) -> bool {
             return false;
         }
         let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-        let mut r = RECT::default();
-        GetMonitorInfoW(mon, &mut mi).as_bool() && GetWindowRect(h, &mut r).is_ok() && {
-            let m = mi.rcMonitor;
-            r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom
-        }
+        GetMonitorInfoW(mon, &mut mi).as_bool() && covers(h, &mi.rcMonitor)
     }
+}
+
+pub fn covers(h: HWND, m: &RECT) -> bool {
+    let mut r = RECT::default();
+    let known = unsafe { GetWindowRect(h, &mut r).is_ok() };
+    known && r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom
 }
 
 type Cache = HashMap<String, ((String, String, String), Option<Arc<Icon>>)>;

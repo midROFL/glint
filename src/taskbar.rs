@@ -52,6 +52,46 @@ pub fn rect() -> Option<RECT> {
     Some(r)
 }
 
+// Explorer's taskbars on the other monitors
+fn others() -> Vec<HWND> {
+    let (mut out, mut last) = (Vec::new(), None);
+    while let Ok(h) = unsafe { FindWindowExW(None, last, w!("Shell_SecondaryTrayWnd"), None) } {
+        if owned_by_explorer(h) {
+            out.push(h);
+        }
+        last = Some(h);
+    }
+    out
+}
+
+// the one along the bottom of this monitor
+pub fn other_rect(mon: &RECT) -> Option<RECT> {
+    others().into_iter().find_map(|h| {
+        let mut r = RECT::default();
+        unsafe { GetWindowRect(h, &mut r).ok()? };
+        let fits = r.bottom == mon.bottom && r.left <= mon.left && r.right >= mon.right;
+        fits.then_some(r)
+    })
+}
+
+pub fn hide_others() {
+    for h in others() {
+        unsafe {
+            if IsWindowVisible(h).as_bool() {
+                let _ = ShowWindowAsync(h, SW_HIDE);
+            }
+        }
+    }
+}
+
+pub fn restore_others() {
+    for h in others() {
+        unsafe {
+            let _ = ShowWindowAsync(h, SW_SHOWNA);
+        }
+    }
+}
+
 // whether Windows is set to auto-hide its taskbar, so it keeps no space of its own
 pub fn auto_hides() -> bool {
     let mut d = APPBARDATA { cbSize: size_of::<APPBARDATA>() as u32, ..Default::default() };
@@ -97,5 +137,6 @@ pub fn wait_and_restore(pid: u32) {
     if flags::TINT.get() {
         tint::clear_all();
     }
+    restore_others();
     restore();
 }

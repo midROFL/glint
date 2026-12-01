@@ -4,13 +4,23 @@ A glassy taskbar, top bar and app launcher for Windows, written in Rust. It repl
 
 ## What's in it
 
-- **Launcher:** tap the Windows key and start typing. It finds apps, files and commands like "lock", and works out sums. Shortcuts like Win+E still work.
+- **Launcher:** tap the Windows key and start typing. It finds apps, files, Firefox bookmarks and commands like "lock", works out sums and searches the web. Type `:heart` to paste an emoji. Shortcuts like Win+E still work.
 - **Clipboard history:** Win+Shift+V shows recent copies and Enter pastes one. They're only kept in memory.
 - **Alt+Tab:** live pictures of your windows.
 - **Snapping:** hold Shift while dragging a window to drop it into a zone, and press 1 to 5 to change the layout. Win+Alt+Left and Right move the window in use.
 - **Taskbar:** your pinned and open apps. Drag icons to reorder them, or right-click an app in the launcher to add or remove it. Hover for window previews, scroll to switch windows, Ctrl+scroll for that app's volume, middle-click for a new window and right-click for recent files.
-- **Top bar:** clock, what's playing, notifications and a box for tray icons.
+- **Top bar:** clock, calendar with a timer and alarms, what's playing, notifications and a box for tray icons.
+- **Other monitors:** a taskbar with just the windows there. Turn it off in Settings, Look.
+- **Volume popup:** replaces the one from Windows. Ctrl and the volume keys change brightness.
+- **Desktop widgets:** a clock, what's playing and the weather. Turn on the ones you want in Settings, Look. Type "weather Paris" in the launcher to pick a place, and drag them where you like.
+- **Themes:** small text files. Make one with the sliders in Settings, Look, or put one you got from someone in `%APPDATA%\Glint\themes`.
 - **Settings:** volume and where sound plays, brightness, Wi-Fi, Bluetooth with battery levels, network speed, TCP connections, interface size, title bar color and a few Windows toggles.
+
+## Install
+
+Download `glint-setup.exe` from [Releases](https://github.com/midROFL/glint/releases) and run it. It installs for you only, so it doesn't need administrator rights. Remove it again in Windows Settings, under installed apps.
+
+Windows may warn that it doesn't know the app, since it isn't signed.
 
 ## Build
 
@@ -22,15 +32,28 @@ cargo build --release
 
 Then run `target\release\glint.exe`. To quit, right-click an empty part of the taskbar and pick **Quit Glint**. The Windows taskbar comes back when it closes. If it ever doesn't, restart Windows Explorer from Task Manager.
 
+The installer is the same file with a different name. Copy `glint.exe` to `glint-setup.exe` to make one.
+
+## Firefox colors
+
+An add-on gives Firefox the same colors and follows your wallpaper. It only talks to Glint and can't see your pages or history.
+
+1. Start Glint once so Firefox can find it.
+2. Download `glint-firefox.xpi` from [Releases](https://github.com/midROFL/glint/releases).
+3. Drag it into a Firefox window and choose **Add**.
+
+To try changes to it, open `about:debugging`, pick **This Firefox**, **Load Temporary Add-on** and choose `firefox\manifest.json`. That one goes away when Firefox closes.
+
 ## Good to know
 
 - I've only used it on Windows 11.
-- Only the main monitor's taskbar is replaced.
 - Quit other taskbar replacements like RetroBar first.
-- It uses a global keyboard hook for the Windows key and Alt+Tab, which some anti-cheats may not like.
+- It uses a global keyboard hook for the Windows key, Alt+Tab and volume keys, which some anti-cheats may not like.
 - Windows still shows its own notification popups unless you turn on Do Not Disturb.
 - The Wi-Fi list needs location access, and notifications need notification access. You can turn both on in Windows Settings.
 - If you turn on auto-start, keep `glint.exe` where it is.
+- Weather comes from [Open-Meteo](https://open-meteo.com). Nothing is sent until you pick a place.
+- Alarms only ring while Glint is running and the PC is awake.
 
 Settings are saved in `%APPDATA%\Glint`.
 

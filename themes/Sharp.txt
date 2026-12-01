@@ -1,0 +1,3 @@
+glass = 60
+round = 0
+blur = 40

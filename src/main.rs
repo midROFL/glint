@@ -5,31 +5,42 @@ mod anim;
 mod apps;
 mod autostart;
 mod calc;
+mod calendar;
 mod clips;
 mod color;
 mod commands;
 mod desk;
+mod emoji;
 mod feed;
 mod files;
+mod firefox;
 mod flags;
+mod guide;
 mod hook;
+mod install;
 mod links;
 mod media;
 mod mixer;
 mod pins;
+mod popup;
 #[cfg(debug_assertions)]
 mod preview;
 mod recent;
 mod render;
 mod search;
+mod second;
 mod settings;
 mod snap;
 mod sound;
 mod switcher;
 mod taskbar;
+mod theme;
 mod thumbs;
 mod tint;
 mod tray;
+mod weather;
+mod web;
+mod widgets;
 mod zoom;
 
 use apps::AppEntry;
@@ -68,12 +79,17 @@ enum Found {
     Sum(String),
     Command(usize),
     File(usize),
+    Bookmark(usize),
+    Web,
+    Weather(String),
+    Emoji(usize),
     Clip(usize),
 }
 
 enum News {
     Apps(Vec<AppEntry>),
     Files(Vec<files::Entry>),
+    Bookmarks(Vec<files::Entry>),
     Icon(String, Option<apps::Icon>),
 }
 
@@ -85,6 +101,7 @@ struct App {
     files: Vec<files::Entry>,
     // by path, None while it's being fetched
     file_icons: HashMap<String, Option<apps::Icon>>,
+    bookmarks: Vec<files::Entry>,
     clips: Vec<String>,
     // showing recent copies instead of apps
     clip_mode: bool,
@@ -119,7 +136,9 @@ enum Action {
     Copy(String),
     Paste(String),
     Do(Command),
-    File(String),
+    // a file or a web page
+    Open(String),
+    Weather(String),
 }
 
 thread_local! {
@@ -146,6 +165,9 @@ impl App {
     }
 
     fn find(&self) -> Vec<Found> {
+        if let Some(q) = self.query.strip_prefix(':') {
+            return emoji::search(q).into_iter().map(Found::Emoji).collect();
+        }
         let used = |a: &AppEntry| self.usage.get(&a.id).copied().unwrap_or(0);
         let mut items: Vec<(&str, u32)> =
             self.apps.iter().map(|a| (a.name.as_str(), used(a))).collect();
@@ -154,10 +176,17 @@ impl App {
         }
         let apps = self.apps.len();
         let mut out: Vec<Found> = calc::answer(&self.query).map(Found::Sum).into_iter().collect();
+        let place =
+            self.query.to_lowercase().strip_prefix("weather ").map(|p| p.trim().to_string());
+        out.extend(place.filter(|p| !p.is_empty()).map(Found::Weather));
         for i in search::rank(&self.query, &items) {
             out.push(if i < apps { Found::App(i) } else { Found::Command(i - apps) });
         }
         out.extend(files::search(&self.query, &self.files).into_iter().map(Found::File));
+        out.extend(files::search(&self.query, &self.bookmarks).into_iter().map(Found::Bookmark));
+        if !self.query.trim().is_empty() {
+            out.push(Found::Web);
+        }
         out
     }
 
@@ -201,6 +230,10 @@ impl App {
             Some(Found::Sum(s)) => format!("= {s}"),
             Some(Found::Command(i)) => commands::all[*i].0.to_string(),
             Some(Found::File(i)) => self.files[*i].name.clone(),
+            Some(Found::Bookmark(i)) => self.bookmarks[*i].name.clone(),
+            Some(Found::Web) => "Search the web".to_string(),
+            Some(Found::Weather(_)) => "Show on the desktop".to_string(),
+            Some(Found::Emoji(i)) => emoji::all()[*i].name.clone(),
             Some(Found::Clip(i)) => format!("{} of {}", i + 1, self.clips.len()),
             None => String::new(),
         }
@@ -248,7 +281,11 @@ impl App {
             Found::App(i) => Action::Launch(self.apps[*i].id.clone()),
             Found::Sum(s) => Action::Copy(s.clone()),
             Found::Command(i) => Action::Do(commands::all[*i].2),
-            Found::File(i) => Action::File(self.files[*i].path.clone()),
+            Found::File(i) => Action::Open(self.files[*i].path.clone()),
+            Found::Bookmark(i) => Action::Open(self.bookmarks[*i].path.clone()),
+            Found::Web => Action::Open(web::search_url(&self.query)),
+            Found::Weather(place) => Action::Weather(place.clone()),
+            Found::Emoji(i) => Action::Paste(emoji::all()[*i].text.clone()),
             Found::Clip(i) => Action::Paste(self.clips[*i].clone()),
         })
     }
@@ -263,6 +300,7 @@ impl App {
             let _ = tx.send(News::Apps(list));
             let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_APPS, WPARAM(0), LPARAM(0));
             let _ = tx.send(News::Files(files::list()));
+            let _ = tx.send(News::Bookmarks(web::bookmarks()));
             let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_APPS, WPARAM(0), LPARAM(0));
         });
     }
@@ -284,6 +322,10 @@ impl App {
                 let path = self.files[*i].path.as_str();
                 Cell::Icon(path, self.file_icons.get(path).and_then(Option::as_ref))
             }
+            Found::Bookmark(_) => Cell::Glyph("\u{E734}"),
+            Found::Web => Cell::Glyph("\u{E774}"),
+            Found::Weather(_) => Cell::Emoji("\u{26C5}"),
+            Found::Emoji(i) => Cell::Emoji(&emoji::all()[*i].text),
             Found::Clip(i) => Cell::Text(self.clips[*i].trim()),
         };
         let view = View {
@@ -570,9 +612,13 @@ fn run(action: Option<Action>) {
             hide();
             commands::run(c);
         }
-        Action::File(path) => {
+        Action::Weather(place) => {
             hide();
-            apps::open(&path);
+            widgets::set_place(place);
+        }
+        Action::Open(what) => {
+            hide();
+            apps::open(&what);
         }
         Action::Launch(id) => {
             hide();
@@ -676,6 +722,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                             a.files = list;
                             a.refilter();
                         }
+                        News::Bookmarks(list) => {
+                            a.bookmarks = list;
+                            a.refilter();
+                        }
                         News::Icon(path, icon) => {
                             if let Some(slot) = a.file_icons.get_mut(&path) {
                                 *slot = icon;
@@ -751,6 +801,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_TIMER => {
             with(App::frame);
         }
+        firefox::WM_ACCENT => return LRESULT(desk::accent().unwrap_or(0) as isize),
         WM_CLIPS => show_clips(),
         WM_CLIPBOARDUPDATE => {
             with(|a| {
@@ -771,6 +822,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         },
         WM_DESTROY => {
             hook::remove();
+            second::stop();
             desk::stop();
             let d = NOTIFYICONDATAW {
                 cbSize: size_of::<NOTIFYICONDATAW>() as u32,
@@ -845,6 +897,7 @@ fn new_app(hwnd: HWND) -> Result<App> {
         usage: apps::load_usage(),
         files: Vec::new(),
         file_icons: HashMap::new(),
+        bookmarks: Vec::new(),
         clips: Vec::new(),
         clip_mode: false,
         before: HWND::default(),
@@ -891,6 +944,10 @@ fn main() -> Result<()> {
             }
             return Ok(());
         }
+        if args.len() >= 3 && args[2] == firefox::addon {
+            firefox::talk();
+            return Ok(());
+        }
         #[cfg(debug_assertions)]
         if args.len() >= 3 && args[1] == "--preview" {
             return preview::launcher(&args[2], args.get(3).map_or("", String::as_str));
@@ -900,6 +957,18 @@ fn main() -> Result<()> {
             return preview::desktop(&args[2]);
         }
 
+        if install::is_setup() {
+            install::install();
+            return Ok(());
+        }
+        if args.iter().any(|a| a == "--uninstall") {
+            install::uninstall();
+            return Ok(());
+        }
+        if args.iter().any(|a| a == autostart::turn_on) {
+            autostart::set(true);
+        }
+        theme::load();
         if args.iter().any(|a| a == autostart::flag) {
             autostart::raise_priority();
         }
@@ -955,6 +1024,12 @@ fn main() -> Result<()> {
         desk::start(instance)?;
         switcher::start(instance)?;
         snap::start(instance)?;
+        second::start(instance)?;
+        popup::start(instance)?;
+        calendar::start(instance)?;
+        widgets::start(instance)?;
+        guide::start(instance)?;
+        firefox::register();
         pump();
         hook::remove();
     }

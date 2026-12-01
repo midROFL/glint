@@ -1,4 +1,4 @@
-// switches kept in %APPDATA%\Glint, all on until turned off
+// switches kept in %APPDATA%\Glint
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -7,17 +7,24 @@ const unknown: u8 = 2;
 
 pub struct Flag {
     name: &'static str,
+    // before anyone changes it
+    usual: bool,
     on: AtomicU8,
 }
 
-pub static TINT: Flag = Flag::new("tint");
-pub static SWITCHER: Flag = Flag::new("switcher");
-pub static SNAP: Flag = Flag::new("snap");
-pub static CLIPS: Flag = Flag::new("clipboard");
+pub static TINT: Flag = Flag::new("tint", true);
+pub static SWITCHER: Flag = Flag::new("switcher", true);
+pub static SNAP: Flag = Flag::new("snap", true);
+pub static CLIPS: Flag = Flag::new("clipboard", true);
+pub static POPUP: Flag = Flag::new("popup", true);
+pub static SECOND: Flag = Flag::new("second", true);
+pub static CLOCK: Flag = Flag::new("widget-clock", false);
+pub static WEATHER: Flag = Flag::new("widget-weather", false);
+pub static MUSIC: Flag = Flag::new("widget-music", false);
 
 impl Flag {
-    const fn new(name: &'static str) -> Self {
-        Flag { name, on: AtomicU8::new(unknown) }
+    const fn new(name: &'static str, usual: bool) -> Self {
+        Flag { name, usual, on: AtomicU8::new(unknown) }
     }
 
     fn file(&self) -> Option<PathBuf> {
@@ -31,7 +38,7 @@ impl Flag {
             return v == 1;
         }
         let text = self.file().and_then(|f| std::fs::read_to_string(f).ok());
-        let on = text.is_none_or(|s| s.trim() != "off");
+        let on = text.map_or(self.usual, |s| s.trim() != "off");
         self.on.store(on as u8, Ordering::Relaxed);
         on
     }

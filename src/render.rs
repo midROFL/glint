@@ -1,22 +1,27 @@
 use crate::anim;
 use crate::apps::Icon;
+use crate::calendar::{self, Spot};
 use crate::color::{accent, accent_or, tinted};
 use crate::desk::{
     art_rect, back_rect, box_cell, box_size, box_tip, card_rect, card_size, chevron_rect,
     clear_rect, collar, flip_rect, flips, graph_rect, item_rect, items_visible, max_rows,
     max_toasts, media_button, more_rect, note_rect, output_rect, panel_h, panel_size, pearl_head,
     pearl_window, pearl_x, power_rect, powers, row_rect, seek_rect, settings_size, slider_icon,
-    slider_row, slider_track, sliders, toast_rect, toast_size, tool_rect, tools, BarLayout, Hit,
-    TopLayout,
+    slider_row, slider_track, sliders, themes_rect, toast_rect, toast_size, tool_rect, tools,
+    BarLayout, Hit, TopLayout,
 };
 use crate::feed::{Note, Snap};
+use crate::guide;
 use crate::links::{max_points, rate, Info, Page};
 use crate::media::{self, Media};
 use crate::mixer::Sound;
 use crate::pins::{self, Pin};
+use crate::popup::{self, Level};
 use crate::settings::{self, slider_glyphs, slider_names, toggle_look};
+use crate::theme;
 use crate::thumbs::{self, Thumbs};
 use crate::tray::TrayIcon;
+use crate::widgets::{Look, Time};
 use crate::zoom;
 use std::collections::HashMap;
 use std::time::Instant;
@@ -70,6 +75,7 @@ pub enum Cell<'a> {
     // what to remember the picture by, and the picture
     Icon(&'a str, Option<&'a Icon>),
     Glyph(&'a str),
+    Emoji(&'a str),
     Text(&'a str),
 }
 
@@ -141,10 +147,10 @@ impl Backdrop {
     }
 
     pub fn blur(&mut self) {
-        let (w, h) = (self.w as usize, self.h as usize);
+        let (w, h, size) = (self.w as usize, self.h as usize, theme::blur());
         for _ in 0..3 {
-            box_blur(&mut self.px, w, h, 5, true);
-            box_blur(&mut self.px, w, h, 5, false);
+            box_blur(&mut self.px, w, h, size, true);
+            box_blur(&mut self.px, w, h, size, false);
         }
         // drop all color so the glass stays neutral
         for p in self.px.as_chunks_mut::<4>().0 {
@@ -254,8 +260,17 @@ pub struct Renderer {
     clock: IDWriteTextFormat,
     tiny: IDWriteTextFormat,
     big_glyph: IDWriteTextFormat,
+    big: IDWriteTextFormat,
+    day: IDWriteTextFormat,
+    heading: IDWriteTextFormat,
+    emoji: IDWriteTextFormat,
     icons: HashMap<String, ID2D1Bitmap>,
     pub glow: f32,
+}
+
+fn dark() -> [(f32, u32, f32); 2] {
+    let k = theme::strength();
+    [(0.0, 0x3C3C3C, 0.46 * k), (1.0, 0x202020, (0.56 * k).min(1.0))]
 }
 
 // the wallpaper's color laid over the gray glass. Dark enough for white text
@@ -284,6 +299,7 @@ fn col(rgb: u32, a: f32) -> D2D1_COLOR_F {
 }
 
 fn rr(r: Rc, radius: f32) -> D2D1_ROUNDED_RECT {
+    let radius = radius * theme::roundness();
     D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius }
 }
 
@@ -345,6 +361,10 @@ impl Renderer {
                 status: make(ui, 11.0, DWRITE_TEXT_ALIGNMENT_TRAILING)?,
                 glyph: make(w!("Segoe MDL2 Assets"), 12.0, DWRITE_TEXT_ALIGNMENT_CENTER)?,
                 big_glyph: make(w!("Segoe MDL2 Assets"), 22.0, DWRITE_TEXT_ALIGNMENT_CENTER)?,
+                heading: make(w!("Segoe UI Semibold"), 18.0, DWRITE_TEXT_ALIGNMENT_LEADING)?,
+                day: make(ui, 10.0, DWRITE_TEXT_ALIGNMENT_CENTER)?,
+                big: make(ui, 17.0, DWRITE_TEXT_ALIGNMENT_CENTER)?,
+                emoji: make(w!("Segoe UI Emoji"), 24.0, DWRITE_TEXT_ALIGNMENT_CENTER)?,
                 tiny: make(w!("Segoe MDL2 Assets"), 8.0, DWRITE_TEXT_ALIGNMENT_CENTER)?,
                 icons: HashMap::new(),
                 glow: 1.0,
@@ -410,6 +430,16 @@ impl Renderer {
                 D2D1_DRAW_TEXT_OPTIONS_CLIP,
                 DWRITE_MEASURING_MODE_NATURAL,
             )
+        };
+        Ok(())
+    }
+
+    fn emoji(&self, s: &str, r: Rc) -> Result<()> {
+        let t: Vec<u16> = s.encode_utf16().collect();
+        let b = self.solid(0xFFFFFF, 1.0)?;
+        let options = D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT;
+        unsafe {
+            self.rt.DrawText(&t, &self.emoji, &r, &b, options, DWRITE_MEASURING_MODE_NATURAL)
         };
         Ok(())
     }
@@ -498,7 +528,7 @@ impl Renderer {
             let b = self.solid(0x6A6A6A, 1.0)?;
             unsafe { self.rt.FillRoundedRectangle(&rr(panel, radius), &b) };
         }
-        self.fill_grad(panel, radius, &[(0.0, 0x3C3C3C, 0.46), (1.0, 0x202020, 0.56)])?;
+        self.fill_grad(panel, radius, &dark())?;
         match wash() {
             Some(w) => self.fill_grad(panel, radius, &w),
             None => Ok(()),
@@ -884,10 +914,7 @@ impl Renderer {
                     }
                     None => p.rt.FillEllipse(&disc, &p.solid(0x6A6A6A, 1.0)?),
                 }
-                p.rt.FillEllipse(
-                    &disc,
-                    &p.grad(top, end, &[(0.0, 0x3C3C3C, 0.46), (1.0, 0x202020, 0.56)])?,
-                );
+                p.rt.FillEllipse(&disc, &p.grad(top, end, &dark())?);
                 if let Some(w) = wash() {
                     p.rt.FillEllipse(&disc, &p.grad(top, end, &w)?);
                 }
@@ -1026,8 +1053,8 @@ impl Renderer {
             r.glass(rc(pad, pad, w - pad * 2.0, panel_h(page)), corner_r, back, (w, h))?;
             r.page_head(page, hover)?;
 
-            for i in sliders(page) {
-                if page == Page::Options {
+            for &i in sliders(page) {
+                if page != Page::Main {
                     let name = rc(pad + 14.0, slider_row(i) - 14.0, 200.0, 18.0);
                     r.text(slider_names[i], &r.label_left, name, 0xFFFFFF, 0.8)?;
                 }
@@ -1151,10 +1178,21 @@ impl Renderer {
                 }
             }
 
-            if page == Page::Options {
+            if page == Page::Look {
+                let c = themes_rect();
+                r.fill_grad(c, 6.0, &[(0.0, 0x000000, 0.26), (1.0, 0x000000, 0.16)])?;
+                if hover == Some(Hit::Goto(Page::Themes)) {
+                    r.hover_light(c, 0.6)?;
+                }
+                let part = |x: f32, w: f32| rc(c.left + x, c.top, w, 33.0);
+                r.text("\u{E790}", &r.glyph, part(4.0, 26.0), 0xFFFFFF, 0.95)?;
+                r.text("Themes", &r.search, part(34.0, 160.0), 0xFFFFFF, 0.95)?;
+                r.text("\u{E76C}", &r.glyph, part(c.right - c.left - 28.0, 28.0), 0xFFFFFF, 0.9)?;
+            }
+            if page != Page::Main {
                 return Ok(());
             }
-            let looks = ["\u{E968}", "\u{E9D9}", "\u{E713}"];
+            let looks = ["\u{E968}", "\u{E9D9}", "\u{E771}", "\u{E713}"];
             for (i, (page, glyph)) in tools.into_iter().zip(looks).enumerate() {
                 let c = tool_rect(i);
                 r.fill_grad(c, 6.0, &[(0.0, 0x000000, 0.26), (1.0, 0x000000, 0.16)])?;
@@ -1584,6 +1622,314 @@ impl Renderer {
         })
     }
 
+    // how far along something is
+    fn gauge(&self, g: Rc, value: f32, dim: f32) -> Result<()> {
+        let round = (g.bottom - g.top) / 2.0;
+        self.fill_grad(g, round, &[(0.0, 0x000000, 0.62), (1.0, 0x000000, 0.34)])?;
+        self.stroke(shift(g, 0.0, 1.0), round, 0xFFFFFF, 0.14)?;
+        let full = Rc { right: g.left + (g.right - g.left) * value, ..g };
+        let (a, b) = (accent_or(0.80, 0xFFFFFF), accent_or(0.60, 0xB8B8B8));
+        self.fill_grad(full, round, &[(0.0, a, 0.90 * dim), (1.0, b, 0.80 * dim)])
+    }
+
+    pub fn draw_popup(
+        &mut self,
+        s: &Surface,
+        scale: f32,
+        back: Option<&Backdrop>,
+        l: &Level,
+    ) -> Result<()> {
+        self.frame(s, scale, |r| {
+            let panel = rc(pad, pad, popup::wide, popup::tall);
+            r.glass(panel, corner_r, back, (popup::wide + pad * 2.0, popup::tall + pad * 2.0))?;
+            let icon = rc(panel.left + 8.0, panel.top, 40.0, popup::tall);
+            r.text(l.glyph, &r.big_glyph, icon, 0xFFFFFF, 0.95)?;
+            let x = icon.right + 8.0;
+            let name = rc(x, panel.top + 9.0, panel.right - 60.0 - x, 18.0);
+            r.text(&l.name, &r.label_left, name, 0xFFFFFF, 0.85)?;
+            let side = rc(panel.right - 58.0, panel.top + 9.0, 46.0, 18.0);
+            let Some(value) = l.value else {
+                return r.text("n/a", &r.status, side, 0xFFFFFF, 0.6);
+            };
+            let pct = format!("{}%", (value * 100.0).round() as i32);
+            r.text(&pct, &r.status, side, 0xFFFFFF, 1.0)?;
+            let bar = rc(x, panel.top + 34.0, panel.right - 14.0 - x, 7.0);
+            r.gauge(bar, value, if l.muted { 0.4 } else { 1.0 })
+        })
+    }
+
+    fn button(&self, c: Rc, glyph: &str, font: &IDWriteTextFormat, hover: bool) -> Result<()> {
+        self.fill_grad(c, 6.0, &[(0.0, 0x000000, 0.26), (1.0, 0x000000, 0.16)])?;
+        if hover {
+            self.highlight(c, 0.6)?;
+        }
+        self.text(glyph, font, c, 0xFFFFFF, 0.95)
+    }
+
+    pub fn draw_calendar(
+        &mut self,
+        s: &Surface,
+        scale: f32,
+        back: Option<&Backdrop>,
+        v: &calendar::View,
+    ) -> Result<()> {
+        self.frame(s, scale, |r| {
+            let (w, h) = (calendar::wide, calendar::tall);
+            r.glass(rc(pad, pad, w, h), corner_r, back, (w + pad * 2.0, h + pad * 2.0))?;
+            let on = |s: Spot| v.hover == Some(s);
+            if on(Spot::Title) {
+                r.highlight(calendar::title_rect(), 0.5)?;
+            }
+            let title = calendar::title_rect();
+            r.text(&v.title, &r.title, Rc { left: title.left + 6.0, ..title }, 0xFFFFFF, 1.0)?;
+            r.button(calendar::before_rect(), "\u{E76B}", &r.glyph, on(Spot::Before))?;
+            r.button(calendar::after_rect(), "\u{E76C}", &r.glyph, on(Spot::After))?;
+            for (i, name) in v.names.iter().enumerate() {
+                r.text(name, &r.label, calendar::name_rect(i), 0xFFFFFF, 0.6)?;
+            }
+            for (i, &(day, here, today)) in v.days.iter().enumerate() {
+                let c = calendar::day_rect(i);
+                if today {
+                    r.highlight(inset(c, 1.0), 1.0)?;
+                }
+                let a = if here { 0.95 } else { 0.3 };
+                r.text(&day.to_string(), &r.label, c, 0xFFFFFF, a)?;
+            }
+
+            let line = |y: f32| rc(pad + 8.0, pad + y, w - 16.0, 1.0);
+            for y in [202.0, 262.0] {
+                r.fill_grad(line(y), 0.0, &[(0.0, 0xFFFFFF, 0.18), (1.0, 0xFFFFFF, 0.18)])?;
+            }
+            let head = |y: f32| rc(pad + 14.0, pad + y, 120.0, 18.0);
+            r.text("Timer", &r.label_left, head(206.0), 0xFFFFFF, 0.7)?;
+            let time = calendar::time_rect();
+            r.fill_grad(time, 6.0, &[(0.0, 0x000000, 0.42), (1.0, 0x000000, 0.24)])?;
+            if on(Spot::Time) {
+                r.highlight(time, 0.4)?;
+            }
+            r.text(&v.time, &r.big, time, 0xFFFFFF, if v.running { 1.0 } else { 0.8 })?;
+            for (i, &add) in calendar::adds.iter().enumerate() {
+                let text = format!("{add:+}");
+                r.button(calendar::button_rect(i), &text, &r.label, on(Spot::Add(add)))?;
+            }
+            let go = if v.running { "\u{E769}" } else { "\u{E768}" };
+            r.button(calendar::button_rect(3), go, &r.glyph, on(Spot::Go))?;
+            r.button(calendar::button_rect(4), "\u{E72C}", &r.glyph, on(Spot::Reset))?;
+
+            r.text("Alarms", &r.label_left, head(266.0), 0xFFFFFF, 0.7)?;
+            for (i, a) in v.alarms.iter().enumerate() {
+                let (hour, minute) = (calendar::hour_rect(i), calendar::minute_rect(i));
+                let two = |n: u32| format!("{n:02}");
+                r.button(hour, &two(a.hour), &r.label, on(Spot::Hour(i)))?;
+                r.button(minute, &two(a.minute), &r.label, on(Spot::Minute(i)))?;
+                let between = Rc { left: hour.right, right: minute.left, ..hour };
+                r.text(":", &r.label, between, 0xFFFFFF, 0.9)?;
+                let changing = on(Spot::Hour(i)) || on(Spot::Minute(i));
+                if changing {
+                    let hint = rc(minute.right + 10.0, hour.top, 84.0, 26.0);
+                    r.text("scroll", &r.label_left, hint, 0xFFFFFF, 0.5)?;
+                }
+                let c = calendar::switch_rect(i);
+                r.button(c, "", &r.label, on(Spot::Switch(i)))?;
+                if a.on {
+                    r.highlight(c, 1.0)?;
+                }
+                let (text, k) = if a.on { ("On", 1.0) } else { ("Off", 0.6) };
+                r.text(text, &r.label, c, 0xFFFFFF, k)?;
+            }
+            Ok(())
+        })
+    }
+
+    pub fn draw_ring(
+        &mut self,
+        s: &Surface,
+        scale: f32,
+        back: Option<&Backdrop>,
+        text: &str,
+    ) -> Result<()> {
+        self.frame(s, scale, |r| {
+            let (w, h) = (calendar::ring_w, calendar::ring_h);
+            let panel = rc(pad, pad, w, h);
+            r.glass(panel, corner_r, back, (w + pad * 2.0, h + pad * 2.0))?;
+            let x = panel.left + 50.0;
+            r.text(
+                "\u{EA8F}",
+                &r.big_glyph,
+                rc(panel.left + 6.0, panel.top, 40.0, h),
+                0xFFFFFF,
+                1.0,
+            )?;
+            r.text(text, &r.title, rc(x, panel.top + 8.0, w - 60.0, 17.0), 0xFFFFFF, 1.0)?;
+            let hint = rc(x, panel.top + 25.0, w - 60.0, 17.0);
+            r.text("Click to stop", &r.label_left, hint, 0xFFFFFF, 0.7)
+        })
+    }
+
+    pub fn draw_guide(
+        &mut self,
+        s: &Surface,
+        scale: f32,
+        back: Option<&Backdrop>,
+        page: usize,
+        hover: Option<bool>,
+    ) -> Result<()> {
+        self.frame(s, scale, |r| {
+            let (w, h) = (guide::wide, guide::tall);
+            r.glass(rc(pad, pad, w, h), corner_r, back, (w + pad * 2.0, h + pad * 2.0))?;
+            let screen = &guide::screens[page];
+            let head = rc(pad + 66.0, pad + 12.0, w - 80.0, 36.0);
+            r.text(
+                screen.glyph,
+                &r.big_glyph,
+                rc(pad + 18.0, pad + 12.0, 36.0, 36.0),
+                0xFFFFFF,
+                1.0,
+            )?;
+            r.text(screen.title, &r.heading, head, 0xFFFFFF, 1.0)?;
+            for (i, (what, does)) in screen.lines.iter().enumerate() {
+                let y = pad + guide::line_top(i);
+                let cap = rc(pad + 18.0, y, 116.0, 26.0);
+                r.fill_grad(cap, 6.0, &[(0.0, 0x000000, 0.42), (1.0, 0x000000, 0.24)])?;
+                r.stroke(cap, 6.0, 0xFFFFFF, 0.14)?;
+                r.text(what, &r.label, cap, 0xFFFFFF, 1.0)?;
+                let text = rc(pad + 148.0, y, w - 162.0, 26.0);
+                r.text(does, &r.search, text, 0xFFFFFF, 0.9)?;
+            }
+            let last = page + 1 == guide::screens.len();
+            let next = if last { "Done" } else { "Next" };
+            r.button(guide::next_rect(), next, &r.label, hover == Some(true))?;
+            if page > 0 {
+                r.button(guide::back_rect(), "Back", &r.label, hover == Some(false))?;
+            }
+            let y = (guide::next_rect().top + guide::next_rect().bottom) / 2.0;
+            for i in 0..guide::screens.len() {
+                let x = pad + w / 2.0 + (i as f32 - 2.0) * 12.0;
+                let a = if i == page { 1.0 } else { 0.35 };
+                let dot =
+                    D2D1_ELLIPSE { point: Vector2 { X: x, Y: y }, radiusX: 3.0, radiusY: 3.0 };
+                unsafe { r.rt.FillEllipse(&dot, &r.solid(0xFFFFFF, a)?) };
+            }
+            Ok(())
+        })
+    }
+
+    fn clock_face(&self, t: &Time, wide: f32, back: Option<&Backdrop>) -> Result<()> {
+        let r = wide / 2.0;
+        let mid = Vector2 { X: pad + r, Y: pad + r };
+        let disc = |size: f32, dy: f32| D2D1_ELLIPSE {
+            point: Vector2 { X: mid.X, Y: mid.Y + dy },
+            radiusX: size,
+            radiusY: size,
+        };
+        // from the middle, this far out, turned this much
+        let spot = |far: f32, degrees: f32| {
+            let a = degrees.to_radians();
+            Vector2 { X: mid.X + far * a.sin(), Y: mid.Y - far * a.cos() }
+        };
+        let (top, low) = (pad, pad + wide);
+        let full = wide + pad * 2.0;
+        unsafe {
+            for i in 1..=10 {
+                let d = i as f32;
+                let b = self.solid(0x000000, 0.032 * (1.0 - d / 12.0))?;
+                self.rt.FillEllipse(&disc(r + d, 2.0), &b);
+            }
+            match back {
+                Some(b) => self
+                    .rt
+                    .FillEllipse(&disc(r, 0.0), &self.back_brush(b, (full, full), (0.0, 0.0))?),
+                None => self.rt.FillEllipse(&disc(r, 0.0), &self.solid(0x6A6A6A, 1.0)?),
+            }
+            self.rt.FillEllipse(&disc(r, 0.0), &self.grad(top, low, &dark())?);
+            if let Some(w) = wash() {
+                self.rt.FillEllipse(&disc(r, 0.0), &self.grad(top, low, &w)?);
+            }
+            // the rim
+            let rim = [(0.0, 0xFFFFFF, 0.55), (0.5, 0xFFFFFF, 0.12), (1.0, 0xFFFFFF, 0.34)];
+            self.rt.DrawEllipse(&disc(r - 3.5, 0.0), &self.grad(top, low, &rim)?, 5.0, None);
+            self.rt.DrawEllipse(&disc(r - 6.5, 0.0), &self.solid(0x000000, 0.40)?, 1.0, None);
+            self.rt.DrawEllipse(&disc(r - 0.5, 0.0), &self.solid(0x000000, 0.60)?, 1.0, None);
+
+            for i in 0..60 {
+                let a = i as f32 * 6.0;
+                let (length, thick, k) =
+                    if i % 5 == 0 { (7.0, 2.0, 0.95) } else { (3.0, 1.0, 0.45) };
+                let b = self.solid(0xFFFFFF, k)?;
+                self.rt.DrawLine(spot(r - 10.0, a), spot(r - 10.0 - length, a), &b, thick, None);
+            }
+        }
+        let date = rc(pad, mid.Y + r * 0.34, wide, 16.0);
+        self.text(&t.date, &self.day, date, 0xFFFFFF, 0.75)?;
+
+        let [hour, minute, second] = t.angles();
+        let light = accent_or(0.72, 0xE0523F);
+        let hands = [
+            (hour, r * 0.50, 4.5, 0xFFFFFF),
+            (minute, r * 0.74, 3.0, 0xFFFFFF),
+            (second, r * 0.78, 1.3, light),
+        ];
+        unsafe {
+            for (a, length, thick, rgb) in hands {
+                let (from, to) = (spot(-r * 0.12, a), spot(length, a));
+                let down = |p: Vector2| Vector2 { X: p.X, Y: p.Y + 1.5 };
+                let shade = self.solid(0x000000, 0.35)?;
+                self.rt.DrawLine(down(from), down(to), &shade, thick, None);
+                self.rt.DrawLine(from, to, &self.solid(rgb, 1.0)?, thick, None);
+            }
+            self.rt.FillEllipse(&disc(4.5, 0.0), &self.solid(light, 1.0)?);
+            self.rt.FillEllipse(&disc(1.8, 0.0), &self.solid(0x202020, 0.9)?);
+            // light on the glass over it all
+            let shine = D2D1_ELLIPSE {
+                point: Vector2 { X: mid.X, Y: mid.Y - r * 0.42 },
+                radiusX: r * 0.74,
+                radiusY: r * 0.44,
+            };
+            let (y0, y1) = (mid.Y - r * 0.86, mid.Y + r * 0.02);
+            let b = self.grad(y0, y1, &[(0.0, 0xFFFFFF, 0.30), (1.0, 0xFFFFFF, 0.02)])?;
+            self.rt.FillEllipse(&shine, &b);
+        }
+        Ok(())
+    }
+
+    pub fn draw_widget(
+        &mut self,
+        s: &Surface,
+        scale: f32,
+        back: Option<&Backdrop>,
+        (w, h): (f32, f32),
+        look: &Look,
+    ) -> Result<()> {
+        self.frame(s, scale, |r| {
+            if let Look::Clock(t) = look {
+                return r.clock_face(t, w, back);
+            }
+            r.glass(rc(pad, pad, w, h), 14.0, back, (w + pad * 2.0, h + pad * 2.0))?;
+            let part = |x: f32, y: f32, tall: f32| rc(pad + x, pad + y, w - x - 12.0, tall);
+            match look {
+                Look::Clock(_) => Ok(()),
+                Look::Weather(v) => {
+                    r.emoji(v.emoji, rc(pad + 8.0, pad, 52.0, h))?;
+                    let now = rc(pad + 64.0, pad + 10.0, 48.0, 26.0);
+                    r.text(&v.now, &r.big, now, 0xFFFFFF, 1.0)?;
+                    r.text(&v.place, &r.label_left, part(116.0, 12.0, 24.0), 0xFFFFFF, 0.8)?;
+                    r.text(&v.detail, &r.label_left, part(68.0, 40.0, 20.0), 0xFFFFFF, 0.9)
+                }
+                Look::Music(m) => {
+                    let art = rc(pad + 10.0, pad + 10.0, h - 20.0, h - 20.0);
+                    r.cover(m, art, 8.0, 1.0)?;
+                    r.stroke(art, 8.0, 0x000000, 0.5)?;
+                    if !m.playing {
+                        r.fill_grad(art, 8.0, &[(0.0, 0x000000, 0.5), (1.0, 0x000000, 0.5)])?;
+                        r.text("\u{E768}", &r.big_glyph, art, 0xFFFFFF, 0.95)?;
+                    }
+                    r.text(&m.title, &r.title, part(h, 16.0, 20.0), 0xFFFFFF, 1.0)?;
+                    r.text(&m.artist, &r.label_left, part(h, 36.0, 20.0), 0xFFFFFF, 0.75)
+                }
+            }
+        })
+    }
+
     // outlines of where a dragged window can land
     pub fn draw_zones(
         &mut self,
@@ -1758,6 +2104,10 @@ impl Renderer {
                 Cell::Icon(id, icon) => (id, icon),
                 Cell::Glyph(glyph) => {
                     self.text(glyph, &self.big_glyph, cell, 0xFFFFFF, 0.95)?;
+                    continue;
+                }
+                Cell::Emoji(text) => {
+                    self.emoji(text, cell)?;
                     continue;
                 }
                 Cell::Text(text) => {

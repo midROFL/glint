@@ -4,7 +4,11 @@
 //   glint --preview-desk <folder>
 
 use crate::render::*;
-use crate::{apps, color, desk, feed, links, media, mixer, pins, settings, thumbs, zoom};
+use crate::widgets::{self, Look};
+use crate::{
+    apps, calendar, color, desk, feed, links, media, mixer, pins, popup, settings, thumbs, zoom,
+};
+use crate::{guide, weather};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 use windows::core::*;
@@ -152,6 +156,25 @@ pub fn desktop(dir: &str) -> Result<()> {
         r.draw_thumbs(&s, k, Some(&b), &t, snap.active, Some(desk::Hit::ThumbClose(n / 2)))?;
         write_bmp(&format!("{dir}/{name}.bmp"), &s, &px, w, h)?;
     }
+    let s = size((calendar::wide + pad * 2.0, calendar::tall + pad * 2.0))?;
+    let mut alarms = calendar::usual;
+    alarms[0].on = true;
+    let mut v = calendar::view((2026, 12), "4:32".into(), true, alarms);
+    v.hover = Some(calendar::Spot::Hour(1));
+    r.draw_calendar(&s, k, Some(&b), &v)?;
+    write_bmp(&format!("{dir}/calendar.bmp"), &s, &px, w, h)?;
+    let s = size((calendar::ring_w + pad * 2.0, calendar::ring_h + pad * 2.0))?;
+    r.draw_ring(&s, k, Some(&b), "Alarm 07:30")?;
+    write_bmp(&format!("{dir}/ring.bmp"), &s, &px, w, h)?;
+    let s = size((popup::wide + pad * 2.0, popup::tall + pad * 2.0))?;
+    let level = popup::Level {
+        glyph: "\u{E767}",
+        name: "Some headphones".into(),
+        value: Some(0.62),
+        muted: false,
+    };
+    r.draw_popup(&s, k, Some(&b), &level)?;
+    write_bmp(&format!("{dir}/popup.bmp"), &s, &px, w, h)?;
     let s = size(desk::toast_size())?;
     r.draw_toasts(&s, k, Some(&b), &refs, Some(desk::Hit::Toast(0)))?;
     write_bmp(&format!("{dir}/toast.bmp"), &s, &px, w, h)?;
@@ -175,6 +198,25 @@ pub fn desktop(dir: &str) -> Result<()> {
         r.draw_card(&s, k, Some(&b), &song, 1.0, Some(desk::Hit::Play))?;
         write_bmp(&format!("{dir}/{name}.bmp"), &s, &px, w, h)?;
     }
+    for page in 0..guide::screens.len() {
+        let s = size((guide::wide + pad * 2.0, guide::tall + pad * 2.0))?;
+        r.draw_guide(&s, k, Some(&b), page, Some(true))?;
+        write_bmp(&format!("{dir}/guide{page}.bmp"), &s, &px, w, h)?;
+    }
+    let sunny = weather::Weather {
+        emoji: "\u{26C5}",
+        now: "18\u{B0}".into(),
+        detail: "Partly cloudy, 21\u{B0} / 12\u{B0}".into(),
+        place: "Some city".into(),
+    };
+    let ten = widgets::Time { hour: 10, minute: 9, second: 35, date: clock.1.clone() };
+    let looks = [Look::Clock(&ten), Look::Weather(&sunny), Look::Music(&song)];
+    for (i, look) in looks.iter().enumerate() {
+        let (a, c) = widgets::sizes[i];
+        let s = size((a + pad * 2.0, c + pad * 2.0))?;
+        r.draw_widget(&s, k, Some(&b), (a, c), look)?;
+        write_bmp(&format!("{dir}/widget{i}.bmp"), &s, &px, w, h)?;
+    }
     song.playing = true;
     for (name, ticker, quiet) in [("top", Some(&notes[0]), false), ("top_quiet", None, true)] {
         let s = size((l3.w, l3.h))?;
@@ -197,9 +239,14 @@ pub fn desktop(dir: &str) -> Result<()> {
         write_bmp(&format!("{dir}/{name}.bmp"), &s, &px, w, h)?;
     }
     let sample = settings::State {
-        sliders: [Some(0.62), Some(0.8), Some(0.4), Some(zoom::to_slider(1.0))],
+        sliders: [0.62, 0.8, 0.4, zoom::to_slider(1.0), 0.5, 0.5, 0.5].map(Some),
         muted: false,
         toggles: [
+            Some(true),
+            Some(true),
+            Some(true),
+            Some(false),
+            Some(true),
             Some(true),
             Some(false),
             Some(true),
@@ -215,7 +262,7 @@ pub fn desktop(dir: &str) -> Result<()> {
             Some(true),
         ],
     };
-    for page in [links::Page::Main, links::Page::Options] {
+    for page in [links::Page::Main, links::Page::Options, links::Page::Look] {
         let s = size(desk::settings_size())?;
         r.draw_settings(&s, k, Some(&b), page, &sample, Some(desk::Hit::Flip(1)))?;
         write_bmp(&format!("{dir}/settings_{}.bmp", page.title()), &s, &px, w, h)?;

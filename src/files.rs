@@ -18,7 +18,13 @@ pub struct Entry {
     lower: String,
 }
 
-fn folder(id: &GUID) -> Option<PathBuf> {
+impl Entry {
+    pub fn new(name: String, path: String) -> Self {
+        Entry { lower: name.to_lowercase(), name, path }
+    }
+}
+
+pub fn folder(id: &GUID) -> Option<PathBuf> {
     unsafe {
         let p = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;
         let s = p.to_string().ok();
@@ -42,7 +48,7 @@ fn walk(dir: PathBuf, depth: usize, out: &mut Vec<Entry>) {
         }
         let path = e.path();
         let text = path.to_string_lossy().into_owned();
-        out.push(Entry { lower: name.to_lowercase(), name, path: text });
+        out.push(Entry::new(name, text));
         if meta.is_dir() && depth < deepest {
             walk(path, depth + 1, out);
         }

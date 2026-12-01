@@ -1,12 +1,13 @@
 // things the launcher can do besides opening apps
 
-use crate::{apps, desk, settings};
+use crate::{apps, desk, guide, settings};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Command {
     Power(usize),
     Mute,
     Clips,
+    Guide,
     Quit,
     Open(&'static str),
 }
@@ -14,7 +15,7 @@ pub enum Command {
 use Command::*;
 
 // name, picture, what it does
-pub const all: [(&str, &str, Command); 22] = [
+pub const all: [(&str, &str, Command); 23] = [
     ("Lock", "\u{E72E}", Power(0)),
     ("Sleep", "\u{E708}", Power(1)),
     ("Restart", "\u{E777}", Power(2)),
@@ -36,6 +37,7 @@ pub const all: [(&str, &str, Command); 22] = [
     ("Mouse settings", "\u{E962}", Open("ms-settings:mousetouchpad")),
     ("Storage settings", "\u{EDA2}", Open("ms-settings:storagesense")),
     ("Windows Update", "\u{E895}", Open("ms-settings:windowsupdate")),
+    ("Welcome guide", "\u{E897}", Guide),
     ("Quit Glint", "\u{E711}", Quit),
 ];
 
@@ -44,6 +46,7 @@ pub fn run(c: Command) {
     match c {
         Power(i) => desk::power(i),
         Mute => settings::flip_mute(),
+        Guide => guide::show(),
         Open(what) => {
             apps::open(what);
         }
