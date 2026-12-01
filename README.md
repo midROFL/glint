@@ -39,7 +39,7 @@ The installer is the same file with a different name. Copy `glint.exe` to `glint
 An add-on gives Firefox the same colors and follows your wallpaper. It only talks to Glint and can't see your pages or history.
 
 1. Start Glint once so Firefox can find it.
-2. Download `glint-firefox.xpi` from [Releases](https://github.com/midROFL/glint/releases/tag/FirefoxExtension).
+2. Download `glint@midrofl.github.io.xpi` from [Releases](https://github.com/midROFL/glint/releases/tag/FirefoxExtension).
 3. Drag it into a Firefox window and choose **Add**.
 
 To try changes to it, open `about:debugging`, pick **This Firefox**, **Load Temporary Add-on** and choose `firefox\manifest.json`. That one goes away when Firefox closes.
