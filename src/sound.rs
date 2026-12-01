@@ -2,9 +2,10 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::mpsc::{channel, Sender};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::OnceLock;
-use windows::core::PCWSTR;
+use std::time::Duration;
+use windows::core::PSTR;
 use windows::Win32::Media::Audio::*;
 
 // volume at 100% on the slider
@@ -46,56 +47,126 @@ pub fn save_level() {
     }
 }
 
-fn wav(volume: f32) -> Vec<u8> {
-    let n = rate * 18 / 1000; // 18 ms
-    let data = n * 2;
-    let mut w = Vec::with_capacity(44 + data as usize);
-    w.extend(b"RIFF");
-    w.extend((36 + data).to_le_bytes());
-    w.extend(b"WAVEfmt ");
-    w.extend(16u32.to_le_bytes());
-    w.extend(1u16.to_le_bytes()); // PCM
-    w.extend(1u16.to_le_bytes()); // mono
-    w.extend(rate.to_le_bytes());
-    w.extend((rate * 2).to_le_bytes());
-    w.extend(2u16.to_le_bytes());
-    w.extend(16u16.to_le_bytes());
-    w.extend(b"data");
-    w.extend(data.to_le_bytes());
-    for i in 0..n {
-        let t = i as f32 / rate as f32;
-        let tone = |hz: f32| (t * hz * std::f32::consts::TAU).sin();
-        let attack = (t / 0.0004).min(1.0);
-        let s = (tone(2600.0) * 0.65 + tone(4300.0) * 0.35) * attack * (-t * 320.0).exp();
-        w.extend(((s * volume * 32767.0) as i16).to_le_bytes());
+fn pcm(volume: f32) -> Vec<i16> {
+    // 18 ms
+    (0..rate * 18 / 1000)
+        .map(|i| {
+            let t = i as f32 / rate as f32;
+            let tone = |hz: f32| (t * hz * std::f32::consts::TAU).sin();
+            let attack = (t / 0.0004).min(1.0);
+            let s = (tone(2600.0) * 0.65 + tone(4300.0) * 0.35) * attack * (-t * 320.0).exp();
+            (s * volume * 32767.0) as i16
+        })
+        .collect()
+}
+
+struct Track {
+    out: HWAVEOUT,
+    hdr: Box<WAVEHDR>,
+    // hdr points into this
+    _pcm: Vec<i16>,
+}
+
+impl Track {
+    fn new(mut pcm: Vec<i16>) -> Option<Track> {
+        let format = WAVEFORMATEX {
+            wFormatTag: WAVE_FORMAT_PCM as u16,
+            nChannels: 1,
+            nSamplesPerSec: rate,
+            nAvgBytesPerSec: rate * 2,
+            nBlockAlign: 2,
+            wBitsPerSample: 16,
+            cbSize: 0,
+        };
+        let mut hdr = Box::new(WAVEHDR {
+            lpData: PSTR(pcm.as_mut_ptr() as *mut u8),
+            dwBufferLength: pcm.len() as u32 * 2,
+            ..Default::default()
+        });
+        let mut out = HWAVEOUT::default();
+        unsafe {
+            if waveOutOpen(Some(&mut out), WAVE_MAPPER, &format, None, None, CALLBACK_NULL) != 0 {
+                return None;
+            }
+            waveOutPrepareHeader(out, &mut *hdr, size_of::<WAVEHDR>() as u32);
+        }
+        Some(Track { out, hdr, _pcm: pcm })
     }
-    w
+
+    // false if the device is gone
+    fn play(&mut self) -> bool {
+        // volatile because the driver changes it behind our back
+        let flags = unsafe { std::ptr::read_volatile(&*self.hdr).dwFlags };
+        if flags & WHDR_INQUEUE != 0 {
+            return true; // still on the last one
+        }
+        unsafe { waveOutWrite(self.out, &mut *self.hdr, size_of::<WAVEHDR>() as u32) == 0 }
+    }
+
+    fn repeat(&mut self) -> bool {
+        self.hdr.dwFlags |= WHDR_BEGINLOOP | WHDR_ENDLOOP;
+        self.hdr.dwLoops = u32::MAX;
+        self.play()
+    }
+}
+
+impl Drop for Track {
+    fn drop(&mut self) {
+        unsafe {
+            waveOutReset(self.out);
+            waveOutUnprepareHeader(self.out, &mut *self.hdr, size_of::<WAVEHDR>() as u32);
+            waveOutClose(self.out);
+        }
+    }
+}
+
+// Bluetooth headphones sleep between sounds and swallow anything this short,
+// so silence keeps them awake while ticks are coming.
+fn wake() -> Option<Track> {
+    let mut silence = Track::new(vec![0; rate as usize])?;
+    if !silence.repeat() {
+        return None;
+    }
+    std::thread::sleep(Duration::from_millis(150));
+    Some(silence)
+}
+
+fn run(rx: Receiver<()>) {
+    let mut open: Option<(Track, Track, f32)> = None;
+    loop {
+        // an open output stops the pc from sleeping, so let go after a while
+        match rx.recv_timeout(Duration::from_secs(30)) {
+            Ok(()) => {}
+            Err(RecvTimeoutError::Timeout) => {
+                open = None;
+                continue;
+            }
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+        while rx.try_recv().is_ok() {} // never queue up stale ticks
+        let now = level();
+        if now == 0.0 {
+            continue;
+        }
+        if open.as_ref().is_some_and(|o| o.2 != now) {
+            open = None;
+        }
+        if open.is_none() {
+            open = wake().and_then(|s| Some((s, Track::new(pcm(now * loudest))?, now)));
+        }
+        if let Some((_, tick, _)) = &mut open {
+            if !tick.play() {
+                open = None;
+            }
+        }
+    }
 }
 
 pub fn tick() {
     static TX: OnceLock<Sender<()>> = OnceLock::new();
     let tx = TX.get_or_init(|| {
         let (tx, rx) = channel();
-        std::thread::spawn(move || {
-            let mut made = f32::NAN;
-            let mut sound = Vec::new();
-            while rx.recv().is_ok() {
-                while rx.try_recv().is_ok() {} // never queue up stale ticks
-                let now = level();
-                unsafe {
-                    if now != made {
-                        // stop playback before replacing the memory it reads
-                        let _ = PlaySoundW(PCWSTR::null(), None, SND_FLAGS(0));
-                        sound = wav(now * loudest);
-                        made = now;
-                    }
-                    if now > 0.0 {
-                        let data = PCWSTR(sound.as_ptr() as *const u16);
-                        let _ = PlaySoundW(data, None, SND_MEMORY | SND_ASYNC | SND_NODEFAULT);
-                    }
-                }
-            }
-        });
+        std::thread::spawn(move || run(rx));
         tx
     });
     let _ = tx.send(());
@@ -106,20 +177,11 @@ mod tests {
     use super::*;
 
     fn peak(volume: f32) -> u16 {
-        wav(volume)[44..]
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|b| i16::from_le_bytes([b[0], b[1]]).unsigned_abs())
-            .max()
-            .unwrap()
+        pcm(volume).iter().map(|s| s.unsigned_abs()).max().unwrap()
     }
 
     #[test]
-    fn wav_is_well_formed_and_quiet() {
-        let w = wav(usual * loudest);
-        assert_eq!(&w[..4], b"RIFF");
-        assert_eq!(u32::from_le_bytes(w[40..44].try_into().unwrap()) as usize, w.len() - 44);
+    fn tick_is_quiet() {
         assert!((200..2000).contains(&peak(usual * loudest)));
         assert!((usual * loudest - 0.048).abs() < 1e-6);
         assert_eq!(peak(0.0), 0);
