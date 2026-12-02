@@ -40,7 +40,7 @@ An add-on gives Firefox the same colors and follows your wallpaper. It only talk
 
 1. Start Glint once so Firefox can find it.
 2. Download `glint@midrofl.github.io.xpi` from [Releases](https://github.com/midROFL/glint/releases/tag/FirefoxExtension).
-3. Drag it into a Firefox window and choose **Add**.
+3. Proceed with the installation like any other add-on.
 
 To try changes to it, open `about:debugging`, pick **This Firefox**, **Load Temporary Add-on** and choose `firefox\manifest.json`. That one goes away when Firefox closes.
 
