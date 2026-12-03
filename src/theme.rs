@@ -1,22 +1,33 @@
-// how the glass looks. Themes are small text files that can be passed around
+// how the glass and icons look. Themes are small text files that can be passed around
 
+use crate::apps::{self, Icon};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Mutex;
 
-pub const names: [&str; 3] = ["glass", "round", "blur"];
+const names: [&str; 4] = ["glass", "round", "blur", "tint"];
 const glass: usize = 0;
 const round: usize = 1;
 const blur_size: usize = 2;
+const tint: usize = 3;
 // percent
-const usual: u32 = 50;
-static LOOK: [AtomicU32; 3] = [const { AtomicU32::new(usual) }; 3];
+const usual: [u32; 4] = [50, 50, 50, 0];
+static LOOK: [AtomicU32; 4] = [
+    AtomicU32::new(usual[0]),
+    AtomicU32::new(usual[1]),
+    AtomicU32::new(usual[2]),
+    AtomicU32::new(usual[3]),
+];
+// the folder in themes the icon pictures come from, empty for none
+static PACK: Mutex<String> = Mutex::new(String::new());
 
-const built_in: [(&str, &str); 5] = [
+const built_in: [(&str, &str); 6] = [
     ("Glint", include_str!("../themes/Glint.txt")),
     ("Clear", include_str!("../themes/Clear.txt")),
     ("Smoke", include_str!("../themes/Smoke.txt")),
     ("Soft", include_str!("../themes/Soft.txt")),
     ("Sharp", include_str!("../themes/Sharp.txt")),
+    ("Mono", include_str!("../themes/Mono.txt")),
 ];
 
 fn home() -> Option<PathBuf> {
@@ -29,25 +40,64 @@ pub fn folder() -> Option<PathBuf> {
     Some(dir)
 }
 
-fn parse(text: &str) -> [u32; 3] {
-    let mut out = [usual; 3];
+fn parse(text: &str) -> ([u32; 4], String) {
+    let (mut out, mut pack) = (usual, String::new());
     for line in text.lines() {
         let Some((name, value)) = line.split_once('=') else { continue };
+        if name.trim() == "icons" {
+            pack = value.trim().to_string();
+        }
         let i = names.iter().position(|n| *n == name.trim());
         if let (Some(i), Ok(v)) = (i, value.trim().parse::<u32>()) {
             out[i] = v.min(100);
         }
     }
-    out
+    (out, pack)
 }
 
-fn now() -> [u32; 3] {
-    [0, 1, 2].map(|i| LOOK[i].load(Ordering::Relaxed))
+fn now() -> ([u32; 4], String) {
+    let pack = PACK.lock().map(|p| p.clone()).unwrap_or_default();
+    ([0, 1, 2, 3].map(|i| LOOK[i].load(Ordering::Relaxed)), pack)
 }
 
 fn text() -> String {
-    let now = now();
-    (0..3).map(|i| format!("{} = {}\n", names[i], now[i])).collect()
+    let (now, pack) = now();
+    let mut out: String = (0..4).map(|i| format!("{} = {}\n", names[i], now[i])).collect();
+    if !pack.is_empty() {
+        out += &format!("icons = {pack}\n");
+    }
+    out
+}
+
+// changes whenever icons need drawing again
+pub fn icon_look() -> (u32, String) {
+    let (now, pack) = now();
+    (now[tint], pack)
+}
+
+// the theme's own picture for an app, by its program or its name
+pub fn icon(app: [&str; 2]) -> Option<Icon> {
+    let pack = icon_look().1;
+    if pack.is_empty() {
+        return None;
+    }
+    let dir = folder()?.join(pack);
+    for name in app.iter().filter(|n| !n.is_empty()) {
+        let name = name.rsplit('\\').next().unwrap_or(name).to_lowercase();
+        let name = name.strip_suffix(".exe").or(name.strip_suffix(".lnk")).unwrap_or(&name);
+        for kind in ["png", "ico"] {
+            let path = dir.join(format!("{name}.{kind}"));
+            if path.exists() {
+                return apps::picture(&path.to_string_lossy(), 64);
+            }
+        }
+    }
+    None
+}
+
+// how far icons are turned to one color, 0 is not at all
+pub fn tint_amount() -> f32 {
+    get(tint)
 }
 
 pub fn get(i: usize) -> f32 {
@@ -60,6 +110,10 @@ pub fn set(i: usize, v: f32) {
 
 pub fn sliders() -> [Option<f32>; 3] {
     [0, 1, 2].map(|i| Some(get(i)))
+}
+
+pub fn set_tint(on: bool) {
+    set(tint, if on { 1.0 } else { 0.0 });
 }
 
 pub fn load() {
@@ -76,8 +130,12 @@ pub fn save() {
 }
 
 fn use_text(text: &str) {
-    for (slot, v) in LOOK.iter().zip(parse(text)) {
+    let (look, pack) = parse(text);
+    for (slot, v) in LOOK.iter().zip(look) {
         slot.store(v, Ordering::Relaxed);
+    }
+    if let Ok(mut p) = PACK.lock() {
+        *p = pack;
     }
 }
 
@@ -136,9 +194,10 @@ mod tests {
 
     #[test]
     fn reads_themes() {
-        assert_eq!(parse("glass = 80\n round=10 \nblur = 999\nother = 3"), [80, 10, 100]);
-        assert_eq!(parse("nonsense\nglass = lots"), [usual; 3]);
-        assert_eq!(parse(built_in[0].1), [usual; 3]);
+        let (look, pack) = parse("glass = 80\n round=10 \nblur = 999\nother = 3\nicons = Neon ");
+        assert_eq!((look, pack.as_str()), ([80, 10, 100, 0], "Neon"));
+        assert_eq!(parse("nonsense\nglass = lots"), (usual, String::new()));
+        assert_eq!(parse(built_in[0].1), (usual, String::new()));
     }
 
     #[test]

@@ -27,6 +27,33 @@ pub fn tinted(gray: u32, amount: f32) -> u32 {
     accent(light).map_or(gray, |a| mix(gray, a, amount))
 }
 
+// turns a picture into shades of one color. Each icon's darkest and lightest parts
+// are stretched apart so its details still show
+pub fn tint_icon(px: &mut [u8], amount: f32) {
+    // not much darker than this, or icons turn black on the dark glass
+    let dark = parts(accent(0.5).unwrap_or(0x707070));
+    let light = parts(accent(0.96).unwrap_or(0xFFFFFF));
+    // how light each pixel is on its own, before its see-through part
+    let shade = |p: &[u8; 4]| {
+        let [b, g, r, a] = p.map(|c| c as f32);
+        (0.114 * b + 0.587 * g + 0.299 * r) / a.max(1.0)
+    };
+    let solid = px.as_chunks::<4>().0.iter().filter(|p| p[3] > 128);
+    let (low, high) = solid.map(shade).fold((1.0f32, 0.0f32), |(l, h), s| (l.min(s), h.max(s)));
+    // one-color icons have nothing to stretch, so they keep their own lightness
+    let (low, spread) = if high - low < 0.2 { (0.0, 1.0) } else { (low, high - low) };
+    for p in px.as_chunks_mut::<4>().0 {
+        let t = ((shade(p) - low) / spread).clamp(0.0, 1.0);
+        let a = p[3] as f32;
+        for (i, c) in p[..3].iter_mut().enumerate() {
+            // pixels are blue, green, red
+            let want = (dark[2 - i] + (light[2 - i] - dark[2 - i]) * t) * a;
+            let now = *c as f32;
+            *c = (now + (want - now) * amount).round() as u8;
+        }
+    }
+}
+
 fn parts(rgb: u32) -> [f32; 3] {
     [16, 8, 0].map(|s| ((rgb >> s) & 255) as f32 / 255.0)
 }
@@ -121,6 +148,15 @@ mod tests {
             })
             .flatten()
             .collect()
+    }
+
+    #[test]
+    fn tint_keeps_dark_and_light_apart() {
+        // navy and light blue, then a see-through pixel
+        let mut px = vec![90, 30, 20, 255, 250, 200, 160, 255, 0, 0, 0, 0];
+        tint_icon(&mut px, 1.0);
+        assert!(px[4] as i32 - px[0] as i32 > 100);
+        assert_eq!(&px[8..], &[0, 0, 0, 0]);
     }
 
     #[test]

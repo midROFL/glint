@@ -1,0 +1,4 @@
+glass = 60
+round = 50
+blur = 60
+tint = 100

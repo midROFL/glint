@@ -315,12 +315,15 @@ impl App {
         let start = self.first;
         let status = self.status();
         let cell = |f: &'_ Found| match f {
-            Found::App(i) => Cell::Icon(self.apps[*i].id.as_str(), self.apps[*i].icon.as_ref()),
+            Found::App(i) => {
+                let a = &self.apps[*i];
+                Cell::Icon(&a.id, [&a.id, &a.name], a.icon.as_ref())
+            }
             Found::Sum(_) => Cell::Glyph("\u{E8EF}"),
             Found::Command(i) => Cell::Glyph(commands::all[*i].1),
             Found::File(i) => {
                 let path = self.files[*i].path.as_str();
-                Cell::Icon(path, self.file_icons.get(path).and_then(Option::as_ref))
+                Cell::Icon(path, ["", ""], self.file_icons.get(path).and_then(Option::as_ref))
             }
             Found::Bookmark(_) => Cell::Glyph("\u{E734}"),
             Found::Web => Cell::Glyph("\u{E774}"),

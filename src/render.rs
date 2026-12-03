@@ -1,7 +1,7 @@
 use crate::anim;
 use crate::apps::Icon;
 use crate::calendar::{self, Spot};
-use crate::color::{accent, accent_or, tinted};
+use crate::color::{accent, accent_or, tint_icon, tinted};
 use crate::desk::{
     art_rect, back_rect, box_cell, box_size, box_tip, card_rect, card_size, chevron_rect,
     clear_rect, collar, flip_rect, flips, graph_rect, item_rect, items_visible, max_rows,
@@ -72,8 +72,8 @@ pub fn hit(r: &Rc, x: f32, y: f32) -> bool {
 }
 
 pub enum Cell<'a> {
-    // what to remember the picture by, and the picture
-    Icon(&'a str, Option<&'a Icon>),
+    // what to remember the picture by, the app's names for icon packs, and the picture
+    Icon(&'a str, [&'a str; 2], Option<&'a Icon>),
     Glyph(&'a str),
     Emoji(&'a str),
     Text(&'a str),
@@ -265,6 +265,8 @@ pub struct Renderer {
     heading: IDWriteTextFormat,
     emoji: IDWriteTextFormat,
     icons: HashMap<String, ID2D1Bitmap>,
+    // the theme's icon tint and pack, and the accent, the icons were made with
+    look: ((u32, String), Option<u32>),
     pub glow: f32,
 }
 
@@ -367,6 +369,7 @@ impl Renderer {
                 emoji: make(w!("Segoe UI Emoji"), 24.0, DWRITE_TEXT_ALIGNMENT_CENTER)?,
                 tiny: make(w!("Segoe MDL2 Assets"), 8.0, DWRITE_TEXT_ALIGNMENT_CENTER)?,
                 icons: HashMap::new(),
+                look: (theme::icon_look(), accent(0.5)),
                 glow: 1.0,
             })
         }
@@ -477,6 +480,11 @@ impl Renderer {
         paint: impl FnOnce(&mut Self) -> Result<()>,
     ) -> Result<()> {
         unsafe {
+            let look = (theme::icon_look(), accent(0.5));
+            if look != self.look {
+                self.icons.clear();
+                self.look = look;
+            }
             let bounds = RECT { left: 0, top: 0, right: s.w, bottom: s.h };
             self.rt.BindDC(s.dc, &bounds)?;
             self.rt.SetDpi(96.0 * scale, 96.0 * scale);
@@ -580,17 +588,36 @@ impl Renderer {
         self.highlight(tile, strength * self.glow)
     }
 
-    fn draw_icon(&mut self, key: &str, icon: Option<&Icon>, at: Rc, opacity: f32) -> Result<()> {
+    // made once and kept by its key, with the theme's own picture and tint
+    fn icon_bitmap(&mut self, key: &str, app: [&str; 2], icon: &Icon) -> Result<ID2D1Bitmap> {
+        if !self.icons.contains_key(key) {
+            let own = theme::icon(app);
+            let icon = own.as_ref().unwrap_or(icon);
+            let mut px = icon.px.clone();
+            let amount = theme::tint_amount();
+            if amount > 0.0 {
+                tint_icon(&mut px, amount);
+            }
+            let b = self.bitmap(icon.w, icon.h, &px, D2D1_ALPHA_MODE_PREMULTIPLIED)?;
+            self.icons.insert(key.to_string(), b);
+        }
+        Ok(self.icons[key].clone())
+    }
+
+    fn draw_icon(
+        &mut self,
+        key: &str,
+        app: [&str; 2],
+        icon: Option<&Icon>,
+        at: Rc,
+        opacity: f32,
+    ) -> Result<()> {
         let Some(icon) = icon else {
             return self.fill_grad(at, 5.0, &[(0.0, 0xFFFFFF, 0.5), (1.0, 0xFFFFFF, 0.15)]);
         };
-        if !self.icons.contains_key(key) {
-            let b = self.bitmap(icon.w, icon.h, &icon.px, D2D1_ALPHA_MODE_PREMULTIPLIED)?;
-            self.icons.insert(key.to_string(), b);
-        }
-        let b = &self.icons[key];
+        let b = self.icon_bitmap(key, app, icon)?;
         unsafe {
-            self.rt.DrawBitmap(b, Some(&at), opacity, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None)
+            self.rt.DrawBitmap(&b, Some(&at), opacity, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None)
         };
         Ok(())
     }
@@ -687,8 +714,10 @@ impl Renderer {
                     (true, true) => 0.68,
                     (true, false) => 1.0,
                 };
-                let (key, icon) = item.picture();
-                r.draw_icon(key, icon, at, fade * pop)?;
+                // tinted icons have no color left to stand out with, so fade them less
+                let fade = 1.0 - (1.0 - fade) * (1.0 - 0.5 * theme::tint_amount());
+                let (key, app, icon) = item.picture();
+                r.draw_icon(key, app, icon, at, fade * pop)?;
                 let heard = |s: &&Sound| item.wins.iter().any(|w| s.is_from(w));
                 let loud = v.sounds.iter().filter(|s| s.playing || s.muted).find(heard);
                 if let Some(s) = loud {
@@ -1567,7 +1596,7 @@ impl Renderer {
                 }
                 let at =
                     rc((c.left + c.right) / 2.0 - 8.0, (c.top + c.bottom) / 2.0 - 8.0, 16.0, 16.0);
-                r.draw_icon(&t.key, t.icon.as_deref(), at, 1.0)?;
+                r.draw_icon(&t.key, ["", ""], t.icon.as_deref(), at, 1.0)?;
             }
             let named = match hover {
                 Some(Hit::Tray(i)) => tray.get(i).map(|t| t.tip.as_str()),
@@ -1600,7 +1629,7 @@ impl Renderer {
                     r.highlight(inset(c, 2.0), 0.4)?;
                 }
                 let icon = rc(c.left + 9.0, c.top + 6.0, 16.0, 16.0);
-                r.draw_icon(&win.key, win.icon.as_deref(), icon, 1.0)?;
+                r.draw_icon(&win.key, [&win.exe, ""], win.icon.as_deref(), icon, 1.0)?;
                 let name = thumbs::title(i, t.wide);
                 r.text(&win.title, &r.label_left, name, 0xFFFFFF, 0.95)?;
                 if over {
@@ -1615,7 +1644,7 @@ impl Renderer {
                     r.fill_grad(p, 5.0, &[(0.0, 0x000000, 0.30), (1.0, 0x000000, 0.18)])?;
                     let n = 40.0;
                     let at = rc((p.left + p.right - n) / 2.0, (p.top + p.bottom - n) / 2.0, n, n);
-                    r.draw_icon(&win.key, win.icon.as_deref(), at, 0.7)?;
+                    r.draw_icon(&win.key, [&win.exe, ""], win.icon.as_deref(), at, 0.7)?;
                 }
             }
             Ok(())
@@ -2100,8 +2129,8 @@ impl Renderer {
         }
         for (slot, what) in v.cells.iter().enumerate() {
             let cell = cell_rect(slot, v.clips);
-            let (id, icon) = match what {
-                Cell::Icon(id, icon) => (id, icon),
+            let (id, app, icon) = match what {
+                Cell::Icon(id, app, icon) => (id, app, icon),
                 Cell::Glyph(glyph) => {
                     self.text(glyph, &self.big_glyph, cell, 0xFFFFFF, 0.95)?;
                     continue;
@@ -2120,14 +2149,10 @@ impl Renderer {
             let n = if v.selected_slot == Some(slot) { icon_size * 1.08 } else { icon_size };
             let at = rc(cell.left + (cell_w - n) / 2.0, cell.top + (cell_h - n) / 2.0, n, n);
             if let Some(icon) = icon {
-                if !self.icons.contains_key(*id) {
-                    let b = self.bitmap(icon.w, icon.h, &icon.px, D2D1_ALPHA_MODE_PREMULTIPLIED)?;
-                    self.icons.insert(id.to_string(), b);
-                }
-                let b = &self.icons[*id];
+                let b = self.icon_bitmap(id, *app, icon)?;
                 unsafe {
                     self.rt.DrawBitmap(
-                        b,
+                        &b,
                         Some(&at),
                         1.0,
                         D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,

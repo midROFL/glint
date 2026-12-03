@@ -13,7 +13,8 @@ A glassy taskbar, top bar and app launcher for Windows, written in Rust. It repl
 - **Other monitors:** a taskbar with just the windows there. Turn it off in Settings, Look.
 - **Volume popup:** replaces the one from Windows. Ctrl and the volume keys change brightness.
 - **Desktop widgets:** a clock, what's playing and the weather. Turn on the ones you want in Settings, Look. Type "weather Paris" in the launcher to pick a place, and drag them where you like.
-- **Themes:** small text files. Make one with the sliders in Settings, Look, or put one you got from someone in `%APPDATA%\Glint\themes`.
+- **Themes:** small text files. Make one with the sliders in Settings, Look, or put one you got from someone in `%APPDATA%\Glint\themes`. Icon tint turns app icons toward one color.
+- **Icon packs:** put a folder of `.png` or `.ico` files in the themes folder and add `icons = <folder name>` to a theme. Name each picture after the program (`firefox.png`) or the app (`Calculator.png`). Apps without a picture keep their usual icon.
 - **Settings:** volume and where sound plays, brightness, Wi-Fi, Bluetooth with battery levels, network speed, TCP connections, interface size, title bar color and a few Windows toggles.
 
 ## Install

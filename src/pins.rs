@@ -67,12 +67,13 @@ impl BarItem<'_> {
         self.pin.map_or_else(|| self.wins[0].app.as_str(), |p| p.key.as_str())
     }
 
-    pub fn picture(&self) -> (&str, Option<&Icon>) {
+    // the key, the names an icon pack knows it by, and the picture
+    pub fn picture(&self) -> (&str, [&str; 2], Option<&Icon>) {
         match (self.pin, self.wins.first()) {
-            (Some(p), _) if p.icon.is_some() => (&p.key, p.icon.as_deref()),
-            (_, Some(w)) => (&w.key, w.icon.as_deref()),
-            (Some(p), None) => (&p.key, None),
-            (None, None) => ("", None),
+            (Some(p), _) if p.icon.is_some() => (&p.key, [&p.exe, &p.name], p.icon.as_deref()),
+            (_, Some(w)) => (&w.key, [&w.exe, ""], w.icon.as_deref()),
+            (Some(p), None) => (&p.key, [&p.exe, &p.name], None),
+            (None, None) => ("", ["", ""], None),
         }
     }
 

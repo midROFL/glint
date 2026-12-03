@@ -260,6 +260,7 @@ pub fn desktop(dir: &str) -> Result<()> {
             Some(true),
             Some(true),
             Some(true),
+            Some(true),
         ],
     };
     for page in [links::Page::Main, links::Page::Options, links::Page::Look] {

@@ -6,8 +6,8 @@ use crate::pins::{self, BarItem, Pin};
 use crate::render::*;
 use crate::settings::{
     self, Cmd, ACCEL, AUTOSTART, BLUETOOTH, BLUR, BRIGHTNESS, CLIPS, CLOCK, DARK, EXTENSIONS, GAME,
-    GLASS, HIDDEN, MIC, MUSIC, POPUP, ROUND, SCALE, SECOND, SNAP, SWITCHER, TICK, TINT, VOLUME,
-    WEATHER, WIFI,
+    GLASS, HIDDEN, MIC, MONO, MUSIC, POPUP, ROUND, SCALE, SECOND, SNAP, SWITCHER, TICK, TINT,
+    VOLUME, WEATHER, WIFI,
 };
 use crate::thumbs::{self, Thumbs};
 use crate::tray::{self, TrayIcon};
@@ -263,7 +263,7 @@ pub fn sliders(page: Page) -> &'static [usize] {
 pub fn flips(page: Page) -> &'static [usize] {
     match page {
         Page::Main => &[WIFI, BLUETOOTH, MIC, GAME],
-        Page::Look => &[SECOND, POPUP, CLOCK, WEATHER, MUSIC],
+        Page::Look => &[SECOND, POPUP, MONO, CLOCK, WEATHER, MUSIC],
         _ => &[AUTOSTART, SWITCHER, SNAP, CLIPS, TINT, DARK, ACCEL, EXTENSIONS, HIDDEN],
     }
 }
@@ -280,6 +280,7 @@ pub fn slider_row(i: usize) -> f32 {
         BRIGHTNESS => top + 32.0,
         SCALE | GLASS => top + 16.0,
         BLUR => top + 112.0,
+
         _ => top + 64.0,
     }
 }
@@ -851,6 +852,7 @@ impl Desk {
 
     fn restyle(&mut self) {
         self.state.sliders[GLASS..].copy_from_slice(&theme::sliders());
+        self.state.toggles[MONO] = Some(theme::tint_amount() > 0.0);
         self.slice_wallpaper(&primary().0);
         self.draw_bars();
         self.draw_settings();
@@ -1821,6 +1823,13 @@ impl Desk {
                 }
                 if i == TINT {
                     self.set_tint(on);
+                    return None;
+                }
+                if i == MONO {
+                    theme::set_tint(on);
+                    theme::save();
+                    self.restyle();
+                    second::tell();
                     return None;
                 }
                 if i >= CLOCK {
