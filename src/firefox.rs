@@ -1,18 +1,20 @@
-// colors for the add-on in the firefox folder. Firefox starts another copy of Glint and
-// reads them from it, so that copy only has to ask the running one
+// colors for the add-on in the firefox folder, and its downloads the other way. Firefox
+// starts another copy of Glint to talk to, so that copy only passes things along
 
 use crate::color::{self, accent_or, tinted};
-use crate::{cls, tint};
+use crate::{cls, desk, downloads, tint};
 use std::io::{Read, Write};
 use std::time::Duration;
 use windows::core::*;
 use windows::Win32::Foundation::*;
+use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::Registry::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 pub const addon: &str = "glint@midrofl.github.io";
 const host: PCWSTR = w!("Software\\Mozilla\\NativeMessagingHosts\\glint");
 pub const WM_ACCENT: u32 = WM_APP + 8;
+pub const WM_ORDER: u32 = WM_APP + 9;
 
 fn manifest(exe: &str) -> String {
     let exe = exe.replace('\\', "\\\\");
@@ -111,13 +113,43 @@ fn send(text: &str) -> std::io::Result<()> {
     out.flush()
 }
 
+// hands what the add-on says to the top bar
+fn listen() {
+    let mut input = std::io::stdin();
+    loop {
+        let mut n = [0u8; 4];
+        if input.read_exact(&mut n).is_err() {
+            break;
+        }
+        let mut body = vec![0u8; u32::from_ne_bytes(n) as usize];
+        if input.read_exact(&mut body).is_err() {
+            break;
+        }
+        let Ok(top) = (unsafe { FindWindowW(desk::cls, w!("Glint top bar")) }) else { continue };
+        let data = COPYDATASTRUCT {
+            dwData: 1,
+            cbData: body.len() as u32,
+            lpData: body.as_mut_ptr() as *mut _,
+        };
+        unsafe {
+            SendMessageTimeoutW(
+                top,
+                WM_COPYDATA,
+                WPARAM(0),
+                LPARAM(&data as *const _ as isize),
+                SMTO_ABORTIFHUNG,
+                1000,
+                None,
+            );
+        }
+    }
+    // Firefox closed its end
+    std::process::exit(0);
+}
+
 // stops when Firefox or Glint closes
 pub fn talk() {
-    std::thread::spawn(|| {
-        // Firefox never says anything, its end just closes
-        let _ = std::io::stdin().read_to_end(&mut Vec::new());
-        std::process::exit(0);
-    });
+    std::thread::spawn(listen);
     let mut last = None;
     while let Ok(h) = unsafe { FindWindowW(cls, None) } {
         let mut rgb = 0;
@@ -139,7 +171,25 @@ pub fn talk() {
                 return;
             }
         }
-        std::thread::sleep(Duration::from_millis(500));
+        loop {
+            let mut order = 0;
+            unsafe {
+                SendMessageTimeoutW(
+                    h,
+                    WM_ORDER,
+                    WPARAM(0),
+                    LPARAM(0),
+                    SMTO_ABORTIFHUNG,
+                    1000,
+                    Some(&mut order),
+                );
+            }
+            let Some(text) = downloads::order_text(order as isize) else { break };
+            if send(&text).is_err() {
+                return;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(250));
     }
 }
 

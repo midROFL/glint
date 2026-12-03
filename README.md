@@ -9,7 +9,7 @@ A glassy taskbar, top bar and app launcher for Windows, written in Rust. It repl
 - **Alt+Tab:** live pictures of your windows.
 - **Snapping:** hold Shift while dragging a window to drop it into a zone, and press 1 to 5 to change the layout. Win+Alt+Left and Right move the window in use.
 - **Taskbar:** your pinned and open apps. Drag icons to reorder them, or right-click an app in the launcher to add or remove it. Hover for window previews, scroll to switch windows, Ctrl+scroll for that app's volume, middle-click for a new window and right-click for recent files.
-- **Top bar:** clock, calendar with a timer and alarms, what's playing, notifications and a box for tray icons.
+- **Top bar:** clock, calendar with a timer and alarms, what's playing, notifications, Firefox downloads and a box for tray icons.
 - **Other monitors:** a taskbar with just the windows there. Turn it off in Settings, Look.
 - **Volume popup:** replaces the one from Windows. Ctrl and the volume keys change brightness.
 - **Desktop widgets:** a clock, what's playing and the weather. Turn on the ones you want in Settings, Look. Type "weather Paris" in the launcher to pick a place, and drag them where you like.
@@ -35,9 +35,9 @@ Then run `target\release\glint.exe`. To quit, right-click an empty part of the t
 
 The installer is the same file with a different name. Copy `glint.exe` to `glint-setup.exe` to make one.
 
-## Firefox colors
+## Firefox add-on
 
-An add-on gives Firefox the same colors and follows your wallpaper. It only talks to Glint and can't see your pages or history.
+An add-on gives Firefox the same colors and follows your wallpaper. It also shows your Firefox downloads behind the download button in the top bar, where you can pause, cancel and open them. It only talks to Glint and can't see your pages or history, just your downloads.
 
 1. Start Glint once so Firefox can find it.
 2. Download `glint@midrofl.github.io.xpi` from [Releases](https://github.com/midROFL/glint/releases/tag/FirefoxExtension).

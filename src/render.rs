@@ -6,10 +6,11 @@ use crate::desk::{
     art_rect, back_rect, box_cell, box_size, box_tip, card_rect, card_size, chevron_rect,
     clear_rect, collar, flip_rect, flips, graph_rect, item_rect, items_visible, max_rows,
     max_toasts, media_button, more_rect, note_rect, output_rect, panel_h, panel_size, pearl_head,
-    pearl_window, pearl_x, power_rect, powers, row_rect, seek_rect, settings_size, slider_icon,
-    slider_row, slider_track, sliders, themes_rect, toast_rect, toast_size, tool_rect, tools,
-    BarLayout, Hit, TopLayout,
+    pearl_window, pearl_x, power_rect, powers, row_button, row_rect, seek_rect, settings_size,
+    slider_icon, slider_row, slider_track, sliders, themes_rect, toast_rect, toast_size, tool_rect,
+    tools, BarLayout, Hit, TopLayout,
 };
+use crate::downloads::{self, Download, State};
 use crate::feed::{Note, Snap};
 use crate::guide;
 use crate::links::{max_points, rate, Info, Page};
@@ -120,6 +121,11 @@ pub struct TopView<'a> {
     pub clock: &'a (String, String),
     pub notes: usize,
     pub panel_open: bool,
+    pub downloads_open: bool,
+    // how far along the downloads going now are, together
+    pub downloading: Option<f32>,
+    // a download finished that hasn't been looked at
+    pub fresh: bool,
     pub settings_open: bool,
 }
 pub struct PageView<'a> {
@@ -849,6 +855,7 @@ impl Renderer {
 
             for (c, h, on) in [
                 (l.drop(), Hit::Drop, v.box_open),
+                (l.downloads(), Hit::Downloads, v.downloads_open),
                 (l.quick(), Hit::Quick, v.settings_open),
                 (l.bell(), Hit::Bell, v.panel_open),
                 (l.clock(), Hit::Clock, false),
@@ -866,6 +873,20 @@ impl Renderer {
                 0.85,
             )?;
             r.text("\u{E713}", &r.glyph, lift(l.quick()), 0xFFFFFF, 0.85)?;
+            let d = lift(l.downloads());
+            r.text("\u{E896}", &r.glyph, d, 0xFFFFFF, 0.85)?;
+            if let Some(part) = v.downloading {
+                let track = rc(d.left + 7.0, d.bottom - 5.0, d.right - d.left - 14.0, 2.0);
+                r.fill_grad(track, 1.0, &[(0.0, 0xFFFFFF, 0.25), (1.0, 0xFFFFFF, 0.25)])?;
+                let full = Rc { right: track.left + (track.right - track.left) * part, ..track };
+                let light = accent_or(0.7, 0xFFFFFF);
+                r.fill_grad(full, 1.0, &[(0.0, light, 1.0), (1.0, light, 1.0)])?;
+            }
+            if v.fresh {
+                let dot = rc(d.right - 9.0, d.top + 6.0, 5.0, 5.0);
+                let light = accent_or(0.7, 0xFFFFFF);
+                r.fill_grad(dot, 2.5, &[(0.0, light, 1.0), (1.0, light, 1.0)])?;
+            }
             // A moon replaces the bell while game mode keeps things quiet.
             let bell = if v.quiet { "\u{E708}" } else { "\u{EA8F}" };
             let b = lift(l.bell());
@@ -2017,6 +2038,69 @@ impl Renderer {
                     r.hover_light(inset(card, 2.0), 0.45)?;
                 }
                 r.note(n, card)?;
+            }
+            Ok(())
+        })
+    }
+
+    pub fn draw_downloads(
+        &mut self,
+        s: &Surface,
+        scale: f32,
+        back: Option<&Backdrop>,
+        list: &[Download],
+        hover: Option<Hit>,
+    ) -> Result<()> {
+        self.frame(s, scale, |r| {
+            let (w, h) = panel_size();
+            let panel = rc(pad, pad, w - pad * 2.0, h - pad * 2.0);
+            r.glass(panel, corner_r, back, (w, h))?;
+            r.text("Downloads", &r.title, rc(pad + 14.0, pad, 200.0, 32.0), 0xFFFFFF, 1.0)?;
+            if list.is_empty() {
+                return r.text("No Firefox downloads yet", &r.label, panel, 0xFFFFFF, 0.75);
+            }
+            if list.iter().any(|d| matches!(d.state, State::Done | State::Failed)) {
+                if hover == Some(Hit::Clear) {
+                    r.hover_light(clear_rect(), 0.6)?;
+                }
+                r.text("Clear", &r.label, clear_rect(), 0xFFFFFF, 0.9)?;
+            }
+            for (i, d) in list.iter().enumerate().take(max_rows) {
+                let row = row_rect(i);
+                if hover == Some(Hit::Download(i)) {
+                    r.hover_light(row, 0.6)?;
+                } else {
+                    r.fill_grad(row, 6.0, &[(0.0, 0x000000, 0.24), (1.0, 0x000000, 0.16)])?;
+                }
+                let buttons = d.buttons();
+                let x = row.left + 12.0;
+                let wide = row.right - x - 12.0 - buttons.len() as f32 * 30.0;
+                r.text(&d.name, &r.title, rc(x, row.top + 7.0, wide, 16.0), 0xFFFFFF, 1.0)?;
+                let gone = if d.state == State::Failed { 0.5 } else { 0.7 };
+                r.text(
+                    &d.detail(),
+                    &r.label_left,
+                    rc(x, row.top + 24.0, wide, 15.0),
+                    0xFFFFFF,
+                    gone,
+                )?;
+                if matches!(d.state, State::Going | State::Paused) {
+                    let track = rc(x, row.bottom - 12.0, wide, 3.0);
+                    r.fill_grad(track, 1.5, &[(0.0, 0x000000, 0.35), (1.0, 0x000000, 0.35)])?;
+                    let part = d.part().unwrap_or(0.0);
+                    let full =
+                        Rc { right: track.left + (track.right - track.left) * part, ..track };
+                    let light =
+                        if d.state == State::Paused { 0xB0B0B0 } else { accent_or(0.7, 0xFFFFFF) };
+                    r.fill_grad(full, 1.5, &[(0.0, light, 1.0), (1.0, light, 1.0)])?;
+                }
+                for (k, &b) in buttons.iter().enumerate() {
+                    let c = row_button(i, k);
+                    if hover == Some(Hit::DownloadButton(i, k)) {
+                        r.hover_light(c, 0.8)?;
+                    }
+                    r.text(downloads::button_glyphs[b], &r.glyph, c, 0xFFFFFF, 0.9)?;
+                }
             }
             Ok(())
         })

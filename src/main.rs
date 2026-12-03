@@ -10,6 +10,7 @@ mod clips;
 mod color;
 mod commands;
 mod desk;
+mod downloads;
 mod emoji;
 mod feed;
 mod files;
@@ -805,6 +806,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             with(App::frame);
         }
         firefox::WM_ACCENT => return LRESULT(desk::accent().unwrap_or(0) as isize),
+        firefox::WM_ORDER => return LRESULT(downloads::next_order()),
         WM_CLIPS => show_clips(),
         WM_CLIPBOARDUPDATE => {
             with(|a| {

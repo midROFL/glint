@@ -8,7 +8,7 @@ use crate::widgets::{self, Look};
 use crate::{
     apps, calendar, color, desk, feed, links, media, mixer, pins, popup, settings, thumbs, zoom,
 };
-use crate::{guide, weather};
+use crate::{downloads, guide, weather};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 use windows::core::*;
@@ -181,6 +181,24 @@ pub fn desktop(dir: &str) -> Result<()> {
     let s = size(desk::panel_size())?;
     r.draw_panel(&s, k, Some(&b), &notes, "", Some(desk::Hit::Row(0)))?;
     write_bmp(&format!("{dir}/panel.bmp"), &s, &px, w, h)?;
+    let fetch = |id, name: &str, got, total, speed, state| downloads::Download {
+        id,
+        name: name.into(),
+        path: String::new(),
+        got,
+        total,
+        speed,
+        state,
+    };
+    let list = [
+        fetch(1, "some-game-installer.exe", 3.1e8, 8.4e8, 1.2e7, downloads::State::Going),
+        fetch(2, "photos.zip", 4.2e7, 1.3e8, 0.0, downloads::State::Paused),
+        fetch(3, "report.pdf", 2.4e6, 2.4e6, 0.0, downloads::State::Done),
+        fetch(4, "video.mp4", 0.0, 0.0, 0.0, downloads::State::Failed),
+    ];
+    let s = size(desk::panel_size())?;
+    r.draw_downloads(&s, k, Some(&b), &list, Some(desk::Hit::DownloadButton(0, 1)))?;
+    write_bmp(&format!("{dir}/downloads.bmp"), &s, &px, w, h)?;
     let l3 = desk::TopLayout { w: 900.0, h: 26.0 };
     let mut song = media::Media {
         title: "Sample song".into(),
@@ -233,6 +251,9 @@ pub fn desktop(dir: &str) -> Result<()> {
             clock: &clock,
             notes: 2,
             panel_open: false,
+            downloads_open: false,
+            downloading: Some(0.37),
+            fresh: quiet,
             settings_open: false,
         };
         r.draw_top(&s, k, Some(&b), &l3, &top)?;

@@ -1,3 +1,4 @@
+use crate::downloads::{self, Download, State};
 use crate::feed::*;
 use crate::links::{self, Ask, Do, Info, Page};
 use crate::media::{self, Media};
@@ -22,6 +23,7 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Globalization::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::*;
+use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::Power::SetSuspendState;
 use windows::Win32::System::Shutdown::LockWorkStation;
 use windows::Win32::UI::HiDpi::*;
@@ -29,7 +31,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-const cls: PCWSTR = w!("GlintDesk");
+pub const cls: PCWSTR = w!("GlintDesk");
 pub const WM_APPBAR: u32 = WM_APP + 21;
 const WM_PANEL_BLUR: u32 = WM_APP + 22;
 const WM_MOUSELEAVE: u32 = 0x02A3;
@@ -52,6 +54,7 @@ pub enum Hit {
     Thumb(usize),
     ThumbClose(usize),
     Quick,
+    Downloads,
     Bell,
     Clock,
     Toast(usize),
@@ -73,6 +76,9 @@ pub enum Hit {
     Goto(Page),
     Back,
     Item(usize),
+    Download(usize),
+    // a download's row, and which of its buttons
+    DownloadButton(usize, usize),
 }
 
 pub struct BarLayout {
@@ -127,8 +133,12 @@ impl TopLayout {
         rc(self.bell().left - 28.0, 0.0, 28.0, self.h)
     }
 
-    pub fn drop(&self) -> Rc {
+    pub fn downloads(&self) -> Rc {
         rc(self.quick().left - 28.0, 0.0, 28.0, self.h)
+    }
+
+    pub fn drop(&self) -> Rc {
+        rc(self.downloads().left - 28.0, 0.0, 28.0, self.h)
     }
 
     pub fn ticker(&self) -> Rc {
@@ -144,6 +154,7 @@ impl TopLayout {
     pub fn hit(&self, ticker: bool, media: bool, x: f32, y: f32) -> Option<Hit> {
         let parts = [
             (self.drop(), Hit::Drop),
+            (self.downloads(), Hit::Downloads),
             (self.quick(), Hit::Quick),
             (self.bell(), Hit::Bell),
             (self.clock(), Hit::Clock),
@@ -386,6 +397,12 @@ pub fn row_rect(i: usize) -> Rc {
     rc(pad + 8.0, pad + head_h + i as f32 * (note_h + 2.0), note_w, note_h)
 }
 
+// counted from the right
+pub fn row_button(i: usize, k: usize) -> Rc {
+    let r = row_rect(i);
+    rc(r.right - 34.0 - k as f32 * 30.0, r.top + 8.0, 26.0, 26.0)
+}
+
 pub fn clear_rect() -> Rc {
     rc(pad + note_w + 8.0 - 50.0, pad + 5.0, 50.0, 22.0)
 }
@@ -486,6 +503,13 @@ struct Desk {
     toast_back: Option<Backdrop>,
     panel_back: Option<Backdrop>,
     panel_open: bool,
+    // the panel shows downloads instead of notifications
+    panel_downloads: bool,
+    downloads: Vec<Download>,
+    // finished ones taken off the list
+    gone: HashSet<u32>,
+    // something finished that hasn't been looked at
+    fresh: bool,
     replace: bool,
     guarded: bool,
     appbar: bool,
@@ -562,7 +586,8 @@ pub enum Act {
     AppMenu(AppInfo),
     Menu,
     Quick,
-    Panel,
+    // true for downloads instead of notifications
+    Panel(bool),
     Calendar,
     Open(String),
     Access,
@@ -705,6 +730,22 @@ impl Desk {
 
     fn visible_notes(&self) -> Vec<Note> {
         self.notes.iter().filter(|n| !self.cleared.contains(&n.id)).cloned().collect()
+    }
+
+    fn visible_downloads(&self) -> Vec<Download> {
+        self.downloads.iter().filter(|d| !self.gone.contains(&d.id)).cloned().collect()
+    }
+
+    fn take_downloads(&mut self, list: Vec<Download>) {
+        let was_going = |id| self.downloads.iter().any(|o| o.id == id && o.state != State::Done);
+        let finished = list.iter().any(|d| d.state == State::Done && was_going(d.id));
+        let looking = self.panel_open && self.panel_downloads;
+        self.fresh |= finished && !looking;
+        self.downloads = list;
+        self.draw_top();
+        if looking {
+            self.draw_panel();
+        }
     }
 
     fn place(&mut self) {
@@ -988,6 +1029,12 @@ impl Desk {
         };
         let layout = self.top_layout();
         let notes = self.visible_notes().len();
+        let going: Vec<Download> =
+            self.visible_downloads().into_iter().filter(|d| d.state == State::Going).collect();
+        let known: Vec<&Download> = going.iter().filter(|d| d.total > 0.0).collect();
+        let got: f64 = known.iter().map(|d| d.got).sum();
+        let total: f64 = known.iter().map(|d| d.total).sum();
+        let downloading = (!going.is_empty()).then(|| (got / total.max(1.0)) as f32);
         let v = TopView {
             ticker: self.toasts.first().map(|t| &t.0).filter(|_| !self.panel_open),
             media: self.media.as_ref(),
@@ -1000,7 +1047,10 @@ impl Desk {
             hover: self.hover,
             clock: &self.clock,
             notes,
-            panel_open: self.panel_open,
+            panel_open: self.panel_open && !self.panel_downloads,
+            downloads_open: self.panel_open && self.panel_downloads,
+            downloading,
+            fresh: self.fresh,
             settings_open: self.sett_open,
         };
         if self.renderer.draw_top(&s, self.scale, self.top_back.as_ref(), &layout, &v).is_ok() {
@@ -1455,6 +1505,15 @@ impl Desk {
             self.panel_back = capture(at, w, h);
         }
         let Ok(s) = Surface::new(w, h) else { return };
+        if self.panel_downloads {
+            let list = self.visible_downloads();
+            let (back, hover) = (self.panel_back.as_ref(), self.hover);
+            if self.renderer.draw_downloads(&s, self.scale, back, &list, hover).is_ok() {
+                let (at, alpha) = self.faded(self.panel, at);
+                blit(self.panel, at, &s, alpha);
+            }
+            return;
+        }
         let notes = self.visible_notes();
         let empty =
             if self.access { "No notifications" } else { "Click to allow notification access" };
@@ -1736,6 +1795,22 @@ impl Desk {
                 .map(|&i| Hit::Flip(i))
         } else if hwnd == self.toast {
             (0..self.toasts.len()).find(|&i| hit(&toast_rect(i), x, y)).map(Hit::Toast)
+        } else if self.panel_downloads {
+            let list = self.visible_downloads();
+            let done = |d: &Download| matches!(d.state, State::Done | State::Failed);
+            if list.iter().any(done) && hit(&clear_rect(), x, y) {
+                return Some(Hit::Clear);
+            }
+            for (i, d) in list.iter().enumerate().take(max_rows) {
+                let k = (0..d.buttons().len()).find(|&k| hit(&row_button(i, k), x, y));
+                if let Some(k) = k {
+                    return Some(Hit::DownloadButton(i, k));
+                }
+                if d.state == State::Done && hit(&row_rect(i), x, y) {
+                    return Some(Hit::Download(i));
+                }
+            }
+            None
         } else {
             let n = self.visible_notes().len().min(max_rows);
             if n > 0 && hit(&clear_rect(), x, y) {
@@ -1933,7 +2008,17 @@ impl Desk {
             }
             Hit::Tray(i) => Some(Act::Tray(self.tray.get(i)?.clone(), WM_LBUTTONUP)),
             Hit::Quick => Some(Act::Quick),
-            Hit::Bell => Some(Act::Panel),
+            Hit::Downloads => Some(Act::Panel(true)),
+            Hit::Bell => Some(Act::Panel(false)),
+            Hit::Download(i) => Some(Act::Start(self.visible_downloads().get(i)?.path.clone())),
+            Hit::DownloadButton(i, k) => {
+                let d = self.visible_downloads().get(i)?.clone();
+                match *d.buttons().get(k)? {
+                    downloads::folder => downloads::show_in_folder(&d.path),
+                    what => downloads::order(d.id, what),
+                }
+                None
+            }
             Hit::Clock => Some(Act::Calendar),
             Hit::Toast(i) => {
                 let n = self.toasts.remove(i).0;
@@ -1948,6 +2033,12 @@ impl Desk {
                 let n = self.visible_notes().get(i)?.clone();
                 self.cleared.insert(n.id);
                 Some(Act::Open(n.aumid))
+            }
+            Hit::Clear if self.panel_downloads => {
+                let done = |d: &&Download| matches!(d.state, State::Done | State::Failed);
+                self.gone.extend(self.downloads.iter().filter(done).map(|d| d.id));
+                self.draw_panel();
+                None
             }
             Hit::Clear => {
                 self.cleared.extend(self.notes.iter().map(|n| n.id));
@@ -2358,16 +2449,33 @@ pub fn run(act: Option<Act>) {
             apps::open("ms-settings:privacy-notifications");
         }
         Some(Act::Calendar) => calendar::toggle(),
-        Some(Act::Panel) => {
-            if with(|d| d.panel_open).unwrap_or(false) {
+        Some(Act::Panel(want)) => {
+            let open = with(|d| d.panel_open.then_some(d.panel_downloads)).flatten();
+            if open == Some(want) {
                 return close_panel();
+            }
+            // already open with the other list, so just swap
+            if open.is_some() {
+                with(|d| {
+                    d.panel_downloads = want;
+                    d.fresh &= !want;
+                    d.hover = None;
+                    d.draw_panel();
+                    d.draw_top();
+                });
+                return;
             }
             if let Some(h) = with(|d| {
                 d.panel_open = true;
+                d.panel_downloads = want;
                 d.panel_back = None;
                 d.fade_in(d.panel);
-                d.toasts.clear();
-                d.draw_toasts();
+                if want {
+                    d.fresh = false;
+                } else {
+                    d.toasts.clear();
+                    d.draw_toasts();
+                }
                 d.draw_panel();
                 d.draw_top();
                 d.panel
@@ -2463,6 +2571,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     match msg {
         WM_FEED => {
             with(Desk::absorb);
+        }
+        // the Firefox add-on's downloads, from firefox::talk
+        WM_COPYDATA => {
+            let data = &*(lp.0 as *const COPYDATASTRUCT);
+            if data.dwData == 1 && !data.lpData.is_null() {
+                let bytes =
+                    std::slice::from_raw_parts(data.lpData as *const u8, data.cbData as usize);
+                if let Some(list) = downloads::parse(&String::from_utf8_lossy(bytes)) {
+                    with(|d| d.take_downloads(list));
+                }
+            }
+            return LRESULT(1);
         }
         WM_TIMER if wp.0 == 7 => {
             with(Desk::follow_thumbs);
@@ -2765,6 +2885,10 @@ pub fn start(instance: HINSTANCE) -> Result<()> {
             toast_back: None,
             panel_back: None,
             panel_open: false,
+            panel_downloads: false,
+            downloads: Vec::new(),
+            gone: HashSet::new(),
+            fresh: false,
             replace: false,
             guarded: false,
             appbar: false,

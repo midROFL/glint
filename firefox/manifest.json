@@ -1,9 +1,9 @@
 {
   "manifest_version": 2,
   "name": "Glint colors",
-  "version": "1.0",
-  "description": "Gives Firefox the colors Glint takes from your wallpaper.",
-  "permissions": ["theme", "nativeMessaging"],
+  "version": "1.1",
+  "description": "Gives Firefox the colors Glint takes from your wallpaper, and shows downloads in Glint.",
+  "permissions": ["theme", "nativeMessaging", "downloads"],
   "background": { "scripts": ["colors.js"] },
   "browser_specific_settings": {
     "gecko": {
