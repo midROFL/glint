@@ -106,6 +106,11 @@ struct App {
     clips: Vec<String>,
     // showing recent copies instead of apps
     clip_mode: bool,
+    // shaped like a start menu, down by the start button
+    start: bool,
+    // the start menu showing every app
+    all: bool,
+    side: Option<Side>,
     // where to paste
     before: HWND,
     results: Vec<Found>,
@@ -140,6 +145,7 @@ enum Action {
     // a file or a web page
     Open(String),
     Weather(String),
+    PowerMenu,
 }
 
 thread_local! {
@@ -176,6 +182,15 @@ impl App {
             items.extend(commands::all.iter().map(|c| (c.0, 0)));
         }
         let apps = self.apps.len();
+        if self.start && self.query.trim().is_empty() {
+            let mut order: Vec<usize> = search::rank("", &items);
+            if self.all {
+                order.sort_by_key(|&i| self.apps[i].name.to_lowercase());
+            } else {
+                order.truncate(start_rows);
+            }
+            return order.into_iter().map(Found::App).collect();
+        }
         let mut out: Vec<Found> = calc::answer(&self.query).map(Found::Sum).into_iter().collect();
         let place =
             self.query.to_lowercase().strip_prefix("weather ").map(|p| p.trim().to_string());
@@ -218,26 +233,31 @@ impl App {
     }
 
     fn per_row(&self) -> usize {
-        if self.clip_mode {
+        if self.start {
+            start_rows
+        } else if self.clip_mode {
             clip_cols
         } else {
             cols
         }
     }
 
-    fn status(&self) -> String {
-        match self.results.get(self.selected) {
-            Some(Found::App(i)) => self.apps[*i].name.clone(),
-            Some(Found::Sum(s)) => format!("= {s}"),
-            Some(Found::Command(i)) => commands::all[*i].0.to_string(),
-            Some(Found::File(i)) => self.files[*i].name.clone(),
-            Some(Found::Bookmark(i)) => self.bookmarks[*i].name.clone(),
-            Some(Found::Web) => "Search the web".to_string(),
-            Some(Found::Weather(_)) => "Show on the desktop".to_string(),
-            Some(Found::Emoji(i)) => emoji::all()[*i].name.clone(),
-            Some(Found::Clip(i)) => format!("{} of {}", i + 1, self.clips.len()),
-            None => String::new(),
+    fn name(&self, f: &Found) -> String {
+        match f {
+            Found::App(i) => self.apps[*i].name.clone(),
+            Found::Sum(s) => format!("= {s}"),
+            Found::Command(i) => commands::all[*i].0.to_string(),
+            Found::File(i) => self.files[*i].name.clone(),
+            Found::Bookmark(i) => self.bookmarks[*i].name.clone(),
+            Found::Web => "Search the web".to_string(),
+            Found::Weather(_) => "Show on the desktop".to_string(),
+            Found::Emoji(i) => emoji::all()[*i].name.clone(),
+            Found::Clip(i) => format!("{} of {}", i + 1, self.clips.len()),
         }
+    }
+
+    fn status(&self) -> String {
+        self.results.get(self.selected).map(|f| self.name(f)).unwrap_or_default()
     }
 
     fn select(&mut self, i: usize) {
@@ -306,9 +326,16 @@ impl App {
         });
     }
 
+    // with room for the shadow
+    fn size(&self) -> (i32, i32) {
+        let (w, h) = if self.start { (start_w, start_h) } else { (win_w, win_h) };
+        let px = |v: f32| ((v + pad * 2.0) * self.scale).round() as i32;
+        (px(w), px(h))
+    }
+
     fn surface(&self) -> Result<Surface> {
-        let px = |v: f32| (v * self.scale).round() as i32;
-        Surface::new(px(win_w + pad * 2.0), px(win_h + pad * 2.0))
+        let (w, h) = self.size();
+        Surface::new(w, h)
     }
 
     fn render(&mut self) -> Result<Surface> {
@@ -332,9 +359,14 @@ impl App {
             Found::Emoji(i) => Cell::Emoji(&emoji::all()[*i].text),
             Found::Clip(i) => Cell::Text(self.clips[*i].trim()),
         };
+        let shown = self.results.iter().skip(start).take(self.per_row());
         let view = View {
             query: &self.query,
-            cells: self.results.iter().skip(start).take(self.per_row()).map(cell).collect(),
+            names: if self.start { shown.clone().map(|f| self.name(f)).collect() } else { vec![] },
+            cells: shown.map(cell).collect(),
+            start: self.start,
+            all: self.all,
+            side: self.side,
             clips: self.clip_mode,
             selected_slot: self.selected.checked_sub(start),
             glide: self.glide,
@@ -375,20 +407,31 @@ impl App {
         }
     }
 
-    fn prepare(&mut self) {
+    fn place(&mut self) {
         unsafe {
             let mut p = POINT::default();
             let _ = GetCursorPos(&mut p);
             self.last_mouse = p;
             self.scale = desk::scale_at(p);
-            let w = ((win_w + pad * 2.0) * self.scale).round() as i32;
-            let h = ((win_h + pad * 2.0) * self.scale).round() as i32;
+            let (w, h) = self.size();
             let r = desk::monitor(p).rcWork;
-            self.origin = POINT { x: (r.left + r.right - w) / 2, y: (r.top + r.bottom - h) / 2 };
+            self.origin = if self.start {
+                POINT { x: r.left, y: r.bottom - h }
+            } else {
+                POINT { x: (r.left + r.right - w) / 2, y: (r.top + r.bottom - h) / 2 }
+            };
             self.backdrop = capture(self.origin, w, h);
         }
+    }
+
+    fn prepare(&mut self, clips: bool) {
+        self.clip_mode = clips;
+        // recent copies keep the launcher's shape
+        self.start = flags::START.get() && !clips;
+        self.all = false;
+        self.side = None;
+        self.place();
         self.query.clear();
-        self.clip_mode = false;
         self.file_icons.clear();
         self.renderer.forget_files();
         if !flags::CLIPS.get() {
@@ -410,6 +453,8 @@ impl App {
                 self.refilter();
             }
             VK_RETURN => return self.launch_selected(),
+            VK_UP if self.start => self.select(self.selected.saturating_sub(1)),
+            VK_DOWN if self.start => self.select(self.selected + 1),
             VK_LEFT => self.select(self.selected.saturating_sub(1)),
             VK_RIGHT | VK_TAB => self.select(self.selected + 1),
             VK_UP | VK_PRIOR => self.select(self.selected.saturating_sub(self.per_row())),
@@ -436,8 +481,9 @@ impl App {
     }
 
     fn cell_at(&self, x: f32, y: f32) -> Option<usize> {
+        let rect = |s| if self.start { start_row(s) } else { cell_rect(s, self.clip_mode) };
         (0..self.per_row())
-            .find(|&s| hit(&cell_rect(s, self.clip_mode), x, y))
+            .find(|&s| hit(&rect(s), x, y))
             .map(|s| s + self.first)
             .filter(|&i| i < self.results.len())
     }
@@ -461,12 +507,29 @@ impl App {
             };
             let _ = TrackMouseEvent(&mut t);
         }
-        if self.hover_at(x, y) {
+        let side = if self.start { side_at(x, y) } else { None };
+        let moved = side != self.side;
+        self.side = side;
+        if self.hover_at(x, y) || moved {
             self.present();
         }
     }
 
     fn click(&mut self, x: f32, y: f32) -> Option<Action> {
+        if self.start {
+            match side_at(x, y) {
+                Some(Side::Place(i)) => return Some(Action::Do(commands::places[i].2)),
+                Some(Side::Shut) => return Some(Action::Do(Command::Power(3))),
+                Some(Side::More) => return Some(Action::PowerMenu),
+                Some(Side::All) if self.query.is_empty() => {
+                    self.all = !self.all;
+                    self.refilter();
+                    self.present();
+                    return None;
+                }
+                _ => {}
+            }
+        }
         self.selected = self.cell_at(x, y)?;
         self.launch_selected()
     }
@@ -530,10 +593,10 @@ fn capture(at: POINT, w: i32, h: i32) -> Option<Backdrop> {
     }
 }
 
-fn show() {
+fn show(clips: bool) {
     let Some(hwnd) = with(|a| {
         a.before = unsafe { GetForegroundWindow() };
-        a.prepare();
+        a.prepare(clips);
         a.shown_at = Instant::now();
         a.glide = 0.0;
         a.present();
@@ -564,10 +627,15 @@ fn to_front(hwnd: HWND) {
 
 fn show_clips() {
     if !with(|a| a.visible).unwrap_or(false) {
-        show();
+        show(true);
+        return;
     }
     with(|a| {
         a.clip_mode = true;
+        if a.start {
+            a.start = false;
+            a.place();
+        }
         a.query.clear();
         a.refilter();
         a.present();
@@ -588,7 +656,7 @@ fn hide() {
 fn run(action: Option<Action>) {
     let Some(action) = action else { return };
     match action {
-        Action::Show => show(),
+        Action::Show => show(false),
         Action::Hide => hide(),
         Action::Copy(text) => {
             hide();
@@ -623,6 +691,13 @@ fn run(action: Option<Action>) {
         Action::Open(what) => {
             hide();
             apps::open(&what);
+        }
+        Action::PowerMenu => {
+            let Some(hwnd) = with(|a| a.hwnd) else { return };
+            let picked = menu(hwnd, &[(1, w!("Lock")), (2, w!("Sleep")), (3, w!("Restart"))]);
+            if picked > 0 {
+                run(Some(Action::Do(Command::Power(picked - 1))));
+            }
         }
         Action::Launch(id) => {
             hide();
@@ -672,7 +747,7 @@ fn menu(hwnd: HWND, items: &[(usize, PCWSTR)]) -> usize {
 fn tray_menu() {
     let Some(hwnd) = with(|a| a.hwnd) else { return };
     match menu(hwnd, &[(1, w!("Open Glint")), (3, w!("Quit"))]) {
-        1 => show(),
+        1 => show(false),
         3 => {
             if let Some(h) = with(|a| a.hwnd) {
                 unsafe {
@@ -762,7 +837,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             with(|a| a.mouse_move(x, y));
         }
         WM_MOUSELEAVE => {
-            with(|a| a.hover = None);
+            with(|a| {
+                a.hover = None;
+                if a.side.take().is_some() {
+                    a.present();
+                }
+            });
         }
         WM_LBUTTONUP => {
             let (x, y) = xy();
@@ -786,7 +866,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_MOUSEWHEEL => {
             let delta = (wp.0 >> 16) as i16;
             with(|a| {
-                a.scroll(if delta > 0 { -1 } else { 1 });
+                let by = if a.start { 3 } else { 1 };
+                a.scroll(if delta > 0 { -by } else { by });
                 // wheel messages carry screen coordinates
                 let (sx, sy) =
                     ((lp.0 & 0xFFFF) as i16 as i32, ((lp.0 >> 16) & 0xFFFF) as i16 as i32);
@@ -821,7 +902,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             });
         }
         WM_TRAY => match lp.0 as u32 {
-            WM_LBUTTONUP => show(),
+            WM_LBUTTONUP => show(false),
             WM_RBUTTONUP => tray_menu(),
             _ => {}
         },
@@ -905,6 +986,9 @@ fn new_app(hwnd: HWND) -> Result<App> {
         bookmarks: Vec::new(),
         clips: Vec::new(),
         clip_mode: false,
+        start: false,
+        all: false,
+        side: None,
         before: HWND::default(),
         results: Vec::new(),
         query: String::new(),

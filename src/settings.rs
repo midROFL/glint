@@ -36,7 +36,7 @@ pub const slider_names: [&str; max_sliders] = [
     "Blur",
 ];
 
-pub const max_toggles: usize = 19;
+pub const max_toggles: usize = 20;
 pub const WIFI: usize = 0;
 pub const BLUETOOTH: usize = 1;
 pub const MIC: usize = 2;
@@ -58,6 +58,7 @@ pub const CLOCK: usize = 15;
 pub const WEATHER: usize = 16;
 pub const MUSIC: usize = 17;
 pub const MONO: usize = 18;
+pub const START: usize = 19;
 pub const toggle_look: [(&str, &str); max_toggles] = [
     ("\u{E701}", "Wi-Fi"),
     ("\u{E702}", "Bluetooth"),
@@ -78,6 +79,7 @@ pub const toggle_look: [(&str, &str); max_toggles] = [
     ("\u{E753}", "Weather on the desktop"),
     ("\u{E8D6}", "Music on the desktop"),
     ("\u{E790}", "Icon tint"),
+    ("\u{E8A9}", "Start menu instead of the launcher"),
 ];
 
 // `None` means this PC doesn't have it.
@@ -306,6 +308,7 @@ fn read() -> State {
     s.toggles[WEATHER] = Some(flags::WEATHER.get());
     s.toggles[MUSIC] = Some(flags::MUSIC.get());
     s.toggles[MONO] = Some(theme::tint_amount() > 0.0);
+    s.toggles[START] = Some(flags::START.get());
     s.sliders[GLASS..].copy_from_slice(&theme::sliders());
     s
 }

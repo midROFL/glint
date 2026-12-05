@@ -21,6 +21,7 @@ pub static SECOND: Flag = Flag::new("second", true);
 pub static CLOCK: Flag = Flag::new("widget-clock", false);
 pub static WEATHER: Flag = Flag::new("widget-weather", false);
 pub static MUSIC: Flag = Flag::new("widget-music", false);
+pub static START: Flag = Flag::new("start-menu", false);
 
 impl Flag {
     const fn new(name: &'static str, usual: bool) -> Self {

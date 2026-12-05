@@ -4,7 +4,7 @@ A glassy taskbar, top bar and app launcher for Windows, written in Rust. It repl
 
 ## What's in it
 
-- **Launcher:** tap the Windows key and start typing. It finds apps, files, Firefox bookmarks and commands like "lock", works out sums and searches the web. Type `:heart` to paste an emoji. Shortcuts like Win+E still work.
+- **Launcher:** tap the Windows key and start typing. It finds apps, files, Firefox bookmarks and commands like "lock", works out sums and searches the web. Type `:heart` to paste an emoji. Shortcuts like Win+E still work. If you'd rather have a Windows 7 style start menu with your most used apps, folders and a shut down button, turn it on in Settings, Look.
 - **Clipboard history:** Win+Shift+V shows recent copies and Enter pastes one. They're only kept in memory.
 - **Alt+Tab:** live pictures of your windows.
 - **Snapping:** hold Shift while dragging a window to drop it into a zone, and press 1 to 5 to change the layout. Win+Alt+Left and Right move the window in use.

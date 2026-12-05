@@ -2,6 +2,7 @@ use crate::anim;
 use crate::apps::Icon;
 use crate::calendar::{self, Spot};
 use crate::color::{accent, accent_or, tint_icon, tinted};
+use crate::commands;
 use crate::desk::{
     art_rect, back_rect, box_cell, box_size, box_tip, card_rect, card_size, chevron_rect,
     clear_rect, collar, flip_rect, flips, graph_rect, item_rect, items_visible, max_rows,
@@ -68,6 +69,57 @@ pub fn cell_rect(slot: usize, clips: bool) -> Rc {
 fn search_rect() -> Rc {
     rc(pad + 8.0, pad + 8.0, win_w - 16.0, 30.0)
 }
+
+// the start menu: a list of apps with search under it, and places down the right
+pub const start_w: f32 = 392.0;
+pub const start_h: f32 = 444.0;
+pub const start_rows: usize = 10;
+const list_w: f32 = 236.0;
+const line_h: f32 = 34.0;
+
+fn list_rect() -> Rc {
+    rc(pad + 8.0, pad + 8.0, list_w, 388.0)
+}
+
+pub fn start_row(slot: usize) -> Rc {
+    rc(pad + 12.0, pad + 12.0 + slot as f32 * line_h, list_w - 8.0, line_h)
+}
+
+fn all_rect() -> Rc {
+    rc(pad + 12.0, start_row(start_rows).top + 4.0, list_w - 8.0, 32.0)
+}
+
+fn start_search() -> Rc {
+    rc(pad + 8.0, pad + 404.0, list_w, 30.0)
+}
+
+fn place_rect(i: usize) -> Rc {
+    rc(pad + list_w + 16.0, pad + 12.0 + i as f32 * line_h, start_w - list_w - 24.0, 32.0)
+}
+
+fn shut_rect() -> Rc {
+    rc(pad + list_w + 16.0, start_search().top, start_w - list_w - 58.0, 30.0)
+}
+
+fn shut_more() -> Rc {
+    rc(pad + start_w - 38.0, start_search().top, 30.0, 30.0)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Side {
+    Place(usize),
+    Shut,
+    More,
+    All,
+}
+
+pub fn side_at(x: f32, y: f32) -> Option<Side> {
+    if let Some(i) = (0..commands::places.len()).find(|&i| hit(&place_rect(i), x, y)) {
+        return Some(Side::Place(i));
+    }
+    let spots = [(shut_rect(), Side::Shut), (shut_more(), Side::More), (all_rect(), Side::All)];
+    spots.into_iter().find(|(r, _)| hit(r, x, y)).map(|(_, s)| s)
+}
 pub fn hit(r: &Rc, x: f32, y: f32) -> bool {
     x >= r.left && x < r.right && y >= r.top && y < r.bottom
 }
@@ -90,6 +142,12 @@ pub struct View<'a> {
     pub glide: f32,
     pub status: &'a str,
     pub loading: bool,
+    pub start: bool,
+    // the start menu's names for the visible cells
+    pub names: Vec<String>,
+    // showing every app instead of the ones used most
+    pub all: bool,
+    pub side: Option<Side>,
 }
 pub struct BarView<'a> {
     pub snap: &'a Snap,
@@ -2147,15 +2205,73 @@ impl Renderer {
     }
 
     fn paint(&mut self, back: Option<&Backdrop>, v: &View) -> Result<()> {
+        if v.start {
+            return self.paint_start(back, v);
+        }
         let panel = rc(pad, pad, win_w, win_h);
 
         self.glass(panel, corner_r, back, (win_w + pad * 2.0, win_h + pad * 2.0))?;
-        self.paint_search(v)?;
+        self.paint_search(v, search_rect())?;
         self.paint_cells(v)
     }
 
-    fn paint_search(&self, v: &View) -> Result<()> {
-        let r = search_rect();
+    fn paint_start(&mut self, back: Option<&Backdrop>, v: &View) -> Result<()> {
+        let panel = rc(pad, pad, start_w, start_h);
+        self.glass(panel, corner_r, back, (start_w + pad * 2.0, start_h + pad * 2.0))?;
+        let list = list_rect();
+        self.fill_grad(list, 7.0, &[(0.0, 0x000000, 0.36), (1.0, 0x000000, 0.26)])?;
+        self.stroke(shift(list, 0.0, 1.0), 7.0, 0xFFFFFF, 0.14)?;
+        self.stroke(list, 7.0, 0x000000, 0.45)?;
+        self.paint_search(v, start_search())?;
+
+        if v.cells.is_empty() {
+            let msg = if v.loading { "Loading your apps..." } else { "Nothing matches" };
+            self.text(msg, &self.label, start_row(0), 0xFFFFFF, 0.8)?;
+        }
+        if v.selected_slot.is_some() {
+            self.highlight(inset(shift(start_row(0), 0.0, v.glide * line_h), 1.0), 1.0)?;
+        }
+        for (slot, (what, name)) in v.cells.iter().zip(&v.names).enumerate() {
+            let row = start_row(slot);
+            let at = rc(row.left + 6.0, row.top + 5.0, 24.0, 24.0);
+            match what {
+                Cell::Icon(id, app, icon) => self.draw_icon(id, *app, *icon, at, 1.0)?,
+                Cell::Glyph(glyph) => self.text(glyph, &self.big_glyph, at, 0xFFFFFF, 0.95)?,
+                Cell::Emoji(text) => self.emoji(text, inset(at, -4.0))?,
+                Cell::Text(_) => {}
+            }
+            let words = Rc { left: row.left + 38.0, right: row.right - 6.0, ..row };
+            self.text(name, &self.clock, words, 0xFFFFFF, 0.95)?;
+        }
+        if v.query.is_empty() {
+            let r = all_rect();
+            self.fill_grad(
+                rc(r.left + 4.0, r.top - 3.0, r.right - r.left - 8.0, 1.0),
+                0.0,
+                &[(0.0, 0xFFFFFF, 0.16), (1.0, 0xFFFFFF, 0.16)],
+            )?;
+            if v.side == Some(Side::All) {
+                self.hover_light(r, 0.6)?;
+            }
+            let (glyph, words) =
+                if v.all { ("\u{E76B}", "Back") } else { ("\u{E76C}", "All programs") };
+            self.text(glyph, &self.glyph, rc(r.left + 6.0, r.top, 24.0, 32.0), 0xFFFFFF, 0.9)?;
+            self.text(words, &self.title, Rc { left: r.left + 38.0, ..r }, 0xFFFFFF, 0.95)?;
+        }
+
+        for (i, (name, glyph, _)) in commands::places.iter().enumerate() {
+            let r = place_rect(i);
+            if v.side == Some(Side::Place(i)) {
+                self.hover_light(r, 0.6)?;
+            }
+            self.text(glyph, &self.glyph, rc(r.left + 4.0, r.top, 24.0, 32.0), 0xFFFFFF, 0.9)?;
+            self.text(name, &self.clock, Rc { left: r.left + 32.0, ..r }, 0xFFFFFF, 0.95)?;
+        }
+        self.button(shut_rect(), "Shut down", &self.label, v.side == Some(Side::Shut))?;
+        self.button(shut_more(), "\u{E76C}", &self.glyph, v.side == Some(Side::More))
+    }
+
+    fn paint_search(&self, v: &View, r: Rc) -> Result<()> {
         self.fill_grad(
             r,
             7.0,
@@ -2178,6 +2294,9 @@ impl Renderer {
             let chars: Vec<char> = v.query.chars().collect();
             let tail: String = chars[chars.len().saturating_sub(22)..].iter().collect();
             self.text(&format!("{tail}|"), &self.search, t, 0xFFFFFF, 1.0)?;
+        }
+        if v.start {
+            return Ok(());
         }
         let name = Rc { left: t.right + 6.0, right: r.right - 9.0, ..r };
         self.text(v.status, &self.status, name, 0xFFFFFF, 0.80)

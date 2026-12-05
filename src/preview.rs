@@ -40,7 +40,12 @@ pub fn launcher(path: &str, query: &str) -> Result<()> {
     b.blur();
     a.backdrop = Some(b);
     let s = a.render()?;
-    write_bmp(path, &s, &sharp, w, h)
+    write_bmp(path, &s, &sharp, w, h)?;
+    a.start = true;
+    a.side = Some(crate::render::Side::Place(1));
+    a.refilter();
+    let s = a.render()?;
+    write_bmp(&path.replace(".bmp", "-start.bmp"), &s, &sharp, w, h)
 }
 
 // composite over a sharp background so translucency is visible, then save
@@ -276,6 +281,7 @@ pub fn desktop(dir: &str) -> Result<()> {
             Some(true),
             Some(false),
             Some(false),
+            Some(true),
             Some(true),
             Some(true),
             Some(true),

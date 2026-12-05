@@ -7,8 +7,8 @@ use crate::pins::{self, BarItem, Pin};
 use crate::render::*;
 use crate::settings::{
     self, Cmd, ACCEL, AUTOSTART, BLUETOOTH, BLUR, BRIGHTNESS, CLIPS, CLOCK, DARK, EXTENSIONS, GAME,
-    GLASS, HIDDEN, MIC, MONO, MUSIC, POPUP, ROUND, SCALE, SECOND, SNAP, SWITCHER, TICK, TINT,
-    VOLUME, WEATHER, WIFI,
+    GLASS, HIDDEN, MIC, MONO, MUSIC, POPUP, ROUND, SCALE, SECOND, SNAP, START, SWITCHER, TICK,
+    TINT, VOLUME, WEATHER, WIFI,
 };
 use crate::thumbs::{self, Thumbs};
 use crate::tray::{self, TrayIcon};
@@ -247,7 +247,7 @@ pub fn pearl_window(l: &BarLayout) -> ((f32, f32), (f32, f32)) {
 const set_w: f32 = 296.0;
 pub const powers: [&str; 4] = ["Lock", "Sleep", "Restart", "Shut down"];
 
-const page_h: f32 = 470.0;
+const page_h: f32 = 490.0;
 
 // The window is always this size. Shorter pages leave the rest see-through.
 pub fn settings_size() -> (f32, f32) {
@@ -274,7 +274,7 @@ pub fn sliders(page: Page) -> &'static [usize] {
 pub fn flips(page: Page) -> &'static [usize] {
     match page {
         Page::Main => &[WIFI, BLUETOOTH, MIC, GAME],
-        Page::Look => &[SECOND, POPUP, MONO, CLOCK, WEATHER, MUSIC],
+        Page::Look => &[START, SECOND, POPUP, MONO, CLOCK, WEATHER, MUSIC],
         _ => &[AUTOSTART, SWITCHER, SNAP, CLIPS, TINT, DARK, ACCEL, EXTENSIONS, HIDDEN],
     }
 }
@@ -1905,6 +1905,10 @@ impl Desk {
                     theme::save();
                     self.restyle();
                     second::tell();
+                    return None;
+                }
+                if i == START {
+                    flags::START.set(on);
                     return None;
                 }
                 if i >= CLOCK {

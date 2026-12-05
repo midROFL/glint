@@ -41,6 +41,17 @@ pub const all: [(&str, &str, Command); 23] = [
     ("Quit Glint", "\u{E711}", Quit),
 ];
 
+// down the right side of the start menu
+pub const places: [(&str, &str, Command); 7] = [
+    ("Documents", "\u{E8A5}", Open("shell:Personal")),
+    ("Pictures", "\u{EB9F}", Open("shell:My Pictures")),
+    ("Music", "\u{E8D6}", Open("shell:My Music")),
+    ("Downloads", "\u{E896}", Open("shell:Downloads")),
+    ("This PC", "\u{E977}", Open("shell:MyComputerFolder")),
+    ("Control Panel", "\u{E770}", Open("control")),
+    ("Settings", "\u{E713}", Open("ms-settings:")),
+];
+
 // Clips and Quit belong to the launcher itself
 pub fn run(c: Command) {
     match c {
