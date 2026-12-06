@@ -8,7 +8,7 @@ use crate::render::*;
 use crate::settings::{
     self, Cmd, ACCEL, AUTOSTART, BLUETOOTH, BLUR, BRIGHTNESS, CLIPS, CLOCK, DARK, EXTENSIONS, GAME,
     GLASS, HIDDEN, MIC, MONO, MUSIC, POPUP, ROUND, SCALE, SECOND, SNAP, START, SWITCHER, TICK,
-    TINT, VOLUME, WEATHER, WIFI,
+    TINT, VOLUME, WALL, WEATHER, WIFI,
 };
 use crate::thumbs::{self, Thumbs};
 use crate::tray::{self, TrayIcon};
@@ -247,7 +247,7 @@ pub fn pearl_window(l: &BarLayout) -> ((f32, f32), (f32, f32)) {
 const set_w: f32 = 296.0;
 pub const powers: [&str; 4] = ["Lock", "Sleep", "Restart", "Shut down"];
 
-const page_h: f32 = 490.0;
+const page_h: f32 = 522.0;
 
 // The window is always this size. Shorter pages leave the rest see-through.
 pub fn settings_size() -> (f32, f32) {
@@ -274,7 +274,7 @@ pub fn sliders(page: Page) -> &'static [usize] {
 pub fn flips(page: Page) -> &'static [usize] {
     match page {
         Page::Main => &[WIFI, BLUETOOTH, MIC, GAME],
-        Page::Look => &[START, SECOND, POPUP, MONO, CLOCK, WEATHER, MUSIC],
+        Page::Look => &[START, WALL, SECOND, POPUP, MONO, CLOCK, WEATHER, MUSIC],
         _ => &[AUTOSTART, SWITCHER, SNAP, CLIPS, TINT, DARK, ACCEL, EXTENSIONS, HIDDEN],
     }
 }
@@ -576,6 +576,7 @@ fn sound_of<'a>(item: &BarItem, sounds: &'a [Sound]) -> Option<&'a Sound> {
 
 // these can pump messages, so they run after the borrow ends
 pub enum Act {
+    Pick,
     Launcher,
     Focus(isize),
     Show(isize),
@@ -719,6 +720,17 @@ impl Desk {
         for h in self.tinted.drain() {
             tint::clear(h);
         }
+    }
+
+    fn set_color(&mut self, accent: Option<u32>) {
+        match (self.accent, accent) {
+            (Some(a), Some(b)) if a != b => {
+                self.recolor = Some((a, b, Instant::now()));
+                self.start_frames();
+            }
+            _ => color::set_accent(accent),
+        }
+        self.accent = accent;
     }
 
     fn set_tint(&mut self, on: bool) {
@@ -1624,15 +1636,9 @@ impl Desk {
                     }
                 }
                 Feed::Wall(picture, accent) => {
-                    match (self.accent, accent) {
-                        (Some(a), Some(b)) if a != b => {
-                            self.recolor = Some((a, b, Instant::now()));
-                            self.start_frames();
-                        }
-                        _ => color::set_accent(accent),
-                    }
-                    self.accent = accent;
                     self.wall = picture;
+                    let accent = if flags::WALL.get() { accent } else { Some(color::own()) };
+                    self.set_color(accent);
                     self.slice_wallpaper(&primary().0);
                 }
                 Feed::Walls(list) => self.walls = list,
@@ -1906,6 +1912,14 @@ impl Desk {
                     self.restyle();
                     second::tell();
                     return None;
+                }
+                if i == WALL {
+                    flags::WALL.set(on);
+                    if on {
+                        self.set_color(wallpaper_accent(self.wall.as_ref()));
+                        return None;
+                    }
+                    return Some(Act::Pick);
                 }
                 if i == START {
                     flags::START.set(on);
@@ -2376,6 +2390,10 @@ pub fn run(act: Option<Act>) {
     match act {
         None => {}
         Some(Act::Launcher) => tell_launcher(crate::WM_TOGGLE),
+        Some(Act::Pick) => {
+            let rgb = color::pick();
+            with(|d| d.set_color(Some(rgb)));
+        }
         Some(Act::Focus(h)) => unsafe {
             let win = HWND(h as *mut _);
             if GetForegroundWindow() == win && !IsIconic(win).as_bool() {

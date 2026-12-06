@@ -76,6 +76,11 @@ pub const start_h: f32 = 444.0;
 pub const start_rows: usize = 10;
 const list_w: f32 = 236.0;
 const line_h: f32 = 34.0;
+// its colors, as 0xRRGGBB. Some(0x3070C0) would wash the whole menu in that blue
+const start_tint: Option<u32> = None;
+// behind the apps
+const start_list: u32 = 0x000000;
+const start_text: u32 = 0xFFFFFF;
 
 fn list_rect() -> Rc {
     rc(pad + 8.0, pad + 8.0, list_w, 388.0)
@@ -2218,15 +2223,18 @@ impl Renderer {
     fn paint_start(&mut self, back: Option<&Backdrop>, v: &View) -> Result<()> {
         let panel = rc(pad, pad, start_w, start_h);
         self.glass(panel, corner_r, back, (start_w + pad * 2.0, start_h + pad * 2.0))?;
+        if let Some(c) = start_tint {
+            self.fill_grad(panel, corner_r, &[(0.0, c, 0.30), (1.0, c, 0.20)])?;
+        }
         let list = list_rect();
-        self.fill_grad(list, 7.0, &[(0.0, 0x000000, 0.36), (1.0, 0x000000, 0.26)])?;
+        self.fill_grad(list, 7.0, &[(0.0, start_list, 0.36), (1.0, start_list, 0.26)])?;
         self.stroke(shift(list, 0.0, 1.0), 7.0, 0xFFFFFF, 0.14)?;
         self.stroke(list, 7.0, 0x000000, 0.45)?;
         self.paint_search(v, start_search())?;
 
         if v.cells.is_empty() {
             let msg = if v.loading { "Loading your apps..." } else { "Nothing matches" };
-            self.text(msg, &self.label, start_row(0), 0xFFFFFF, 0.8)?;
+            self.text(msg, &self.label, start_row(0), start_text, 0.8)?;
         }
         if v.selected_slot.is_some() {
             self.highlight(inset(shift(start_row(0), 0.0, v.glide * line_h), 1.0), 1.0)?;
@@ -2236,12 +2244,12 @@ impl Renderer {
             let at = rc(row.left + 6.0, row.top + 5.0, 24.0, 24.0);
             match what {
                 Cell::Icon(id, app, icon) => self.draw_icon(id, *app, *icon, at, 1.0)?,
-                Cell::Glyph(glyph) => self.text(glyph, &self.big_glyph, at, 0xFFFFFF, 0.95)?,
+                Cell::Glyph(glyph) => self.text(glyph, &self.big_glyph, at, start_text, 0.95)?,
                 Cell::Emoji(text) => self.emoji(text, inset(at, -4.0))?,
                 Cell::Text(_) => {}
             }
             let words = Rc { left: row.left + 38.0, right: row.right - 6.0, ..row };
-            self.text(name, &self.clock, words, 0xFFFFFF, 0.95)?;
+            self.text(name, &self.clock, words, start_text, 0.95)?;
         }
         if v.query.is_empty() {
             let r = all_rect();
@@ -2255,8 +2263,8 @@ impl Renderer {
             }
             let (glyph, words) =
                 if v.all { ("\u{E76B}", "Back") } else { ("\u{E76C}", "All programs") };
-            self.text(glyph, &self.glyph, rc(r.left + 6.0, r.top, 24.0, 32.0), 0xFFFFFF, 0.9)?;
-            self.text(words, &self.title, Rc { left: r.left + 38.0, ..r }, 0xFFFFFF, 0.95)?;
+            self.text(glyph, &self.glyph, rc(r.left + 6.0, r.top, 24.0, 32.0), start_text, 0.9)?;
+            self.text(words, &self.title, Rc { left: r.left + 38.0, ..r }, start_text, 0.95)?;
         }
 
         for (i, (name, glyph, _)) in commands::places.iter().enumerate() {
@@ -2264,8 +2272,8 @@ impl Renderer {
             if v.side == Some(Side::Place(i)) {
                 self.hover_light(r, 0.6)?;
             }
-            self.text(glyph, &self.glyph, rc(r.left + 4.0, r.top, 24.0, 32.0), 0xFFFFFF, 0.9)?;
-            self.text(name, &self.clock, Rc { left: r.left + 32.0, ..r }, 0xFFFFFF, 0.95)?;
+            self.text(glyph, &self.glyph, rc(r.left + 4.0, r.top, 24.0, 32.0), start_text, 0.9)?;
+            self.text(name, &self.clock, Rc { left: r.left + 32.0, ..r }, start_text, 0.95)?;
         }
         self.button(shut_rect(), "Shut down", &self.label, v.side == Some(Side::Shut))?;
         self.button(shut_more(), "\u{E76C}", &self.glyph, v.side == Some(Side::More))

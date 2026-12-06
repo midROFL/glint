@@ -1,12 +1,47 @@
 // the interface color, taken from the wallpaper
 
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
+use windows::Win32::Foundation::COLORREF;
+use windows::Win32::UI::Controls::Dialogs::{ChooseColorW, CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW};
 
 const unset: u32 = u32::MAX;
 static ACCENT: AtomicU32 = AtomicU32::new(unset);
 
 pub fn set_accent(rgb: Option<u32>) {
     ACCENT.store(rgb.unwrap_or(unset), Ordering::Relaxed);
+}
+
+fn own_file() -> Option<PathBuf> {
+    Some(PathBuf::from(std::env::var_os("APPDATA")?).join("Glint").join("color.txt"))
+}
+
+// the color picker in Look for when it doesn't come from the wallpaper
+pub fn own() -> u32 {
+    let text = own_file().and_then(|f| std::fs::read_to_string(f).ok());
+    text.and_then(|t| u32::from_str_radix(t.trim(), 16).ok()).unwrap_or(0x3070C0)
+}
+
+pub fn pick() -> u32 {
+    let old = own();
+    let mut custom = [COLORREF(0); 16];
+    let mut c: CHOOSECOLORW = CHOOSECOLORW {
+        lStructSize: size_of::<CHOOSECOLORW>() as u32,
+        rgbResult: COLORREF(old.swap_bytes() >> 8),
+        lpCustColors: custom.as_mut_ptr(),
+        Flags: CC_FULLOPEN | CC_RGBINIT,
+        ..Default::default()
+    };
+
+    if !unsafe { ChooseColorW(&mut c) }.as_bool() {
+        return old;
+    };
+
+    let rgb = c.rgbResult.0.swap_bytes() >> 8;
+    if let Some(f) = own_file() {
+        let _ = std::fs::write(f, format!("{rgb:06X}"));
+    };
+    rgb
 }
 
 // None means keep the ui gray
