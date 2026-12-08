@@ -2,7 +2,7 @@ use crate::apps::Icon;
 use crate::feed::{Feed, WM_FEED};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Graphics::Imaging::*;
@@ -76,8 +76,22 @@ pub enum Cmd {
 
 type Session = GlobalSystemMediaTransportControlsSession;
 
+type Manager = GlobalSystemMediaTransportControlsSessionManager;
+
+// asked for once: every new one stays alive and keeps getting updates, so asking
+// each second slowly ate memory and CPU
+static MANAGER: OnceLock<Manager> = OnceLock::new();
+
 fn session() -> Result<Session> {
-    GlobalSystemMediaTransportControlsSessionManager::RequestAsync()?.join()?.GetCurrentSession()
+    let m = match MANAGER.get() {
+        Some(m) => m.clone(),
+        None => {
+            let m = Manager::RequestAsync()?.join()?;
+            let _ = MANAGER.set(m.clone());
+            m
+        }
+    };
+    m.GetCurrentSession()
 }
 
 // where playback is now: apps only report it now and then
