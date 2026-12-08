@@ -6,14 +6,14 @@ use crate::mixer::{self, Sound};
 use crate::pins::{self, BarItem, Pin};
 use crate::render::*;
 use crate::settings::{
-    self, Cmd, ACCEL, AUTOSTART, BLUETOOTH, BLUR, BRIGHTNESS, CLIPS, CLOCK, DARK, EXTENSIONS, GAME,
-    GLASS, HIDDEN, MIC, MONO, MUSIC, POPUP, ROUND, SCALE, SECOND, SNAP, START, SWITCHER, TICK,
-    TINT, UPDATES, VOLUME, WALL, WEATHER, WIFI,
+    self, Cmd, ACCEL, AUTOSTART, AWAKE, BLUETOOTH, BLUR, BRIGHTNESS, CLIPS, CLOCK, DARK,
+    EXTENSIONS, FROZEN, GAME, GLASS, HIDDEN, HOGS, METERS, MIC, MONO, MUSIC, POPUP, QUIT, ROUND,
+    SCALE, SECOND, SNAP, START, SWITCHER, TICK, TINT, UPDATES, VOLUME, WALL, WEATHER, WIFI,
 };
 use crate::thumbs::{self, Thumbs};
 use crate::tray::{self, TrayIcon};
-use crate::{anim, apps, blit, capture, color, flags, menu, recent, sound, taskbar, theme};
-use crate::{calendar, second, tint, widgets, zoom};
+use crate::{anim, apps, blit, capture, color, config, menu, recent, sound, theme, winbar};
+use crate::{calendar, second, widgets, zoom};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -74,6 +74,7 @@ pub enum Hit {
     Power(usize),
     More,
     CheckNow,
+    Meters,
     Goto(Page),
     Back,
     Item(usize),
@@ -116,6 +117,8 @@ impl BarLayout {
     }
 }
 
+pub const meter_w: f32 = 46.0;
+
 pub struct TopLayout {
     pub w: f32,
     pub h: f32,
@@ -142,6 +145,12 @@ impl TopLayout {
         rc(self.downloads().left - 28.0, 0.0, 28.0, self.h)
     }
 
+    // processor, memory and battery when there is one, each a glyph and a percentage
+    pub fn meters(&self, shown: usize) -> Rc {
+        let w = shown as f32 * meter_w;
+        rc(self.drop().left - w - 4.0, 0.0, w, self.h)
+    }
+
     pub fn ticker(&self) -> Rc {
         let w = (self.w * 0.30).min(480.0);
         rc((self.w - w) / 2.0, 0.0, w, self.h)
@@ -152,7 +161,10 @@ impl TopLayout {
         rc((self.w - w) / 2.0, 0.0, w, self.h)
     }
 
-    pub fn hit(&self, ticker: bool, media: bool, x: f32, y: f32) -> Option<Hit> {
+    pub fn hit(&self, ticker: bool, media: bool, meters: usize, x: f32, y: f32) -> Option<Hit> {
+        if hit(&self.meters(meters), x, y) {
+            return Some(Hit::Meters);
+        }
         let parts = [
             (self.drop(), Hit::Drop),
             (self.downloads(), Hit::Downloads),
@@ -248,7 +260,7 @@ pub fn pearl_window(l: &BarLayout) -> ((f32, f32), (f32, f32)) {
 const set_w: f32 = 296.0;
 pub const powers: [&str; 4] = ["Lock", "Sleep", "Restart", "Shut down"];
 
-const page_h: f32 = 490.0;
+const page_h: f32 = 538.0;
 
 // The window is always this size. Shorter pages leave the rest see-through.
 pub fn settings_size() -> (f32, f32) {
@@ -274,16 +286,21 @@ pub fn sliders(page: Page) -> &'static [usize] {
 
 pub fn flips(page: Page) -> &'static [usize] {
     match page {
-        Page::Main => &[WIFI, BLUETOOTH, MIC, GAME],
-        Page::Look => &[START, SECOND, POPUP, WALL, MONO, CLOCK, WEATHER, MUSIC],
-        _ => &[AUTOSTART, UPDATES, SWITCHER, SNAP, CLIPS, TINT, DARK, ACCEL, EXTENSIONS, HIDDEN],
+        Page::Main => &[WIFI, BLUETOOTH, MIC, GAME, AWAKE],
+        Page::Look => &[START, SECOND, POPUP, METERS, WALL, MONO, CLOCK, WEATHER, MUSIC],
+        _ => &[
+            AUTOSTART, UPDATES, SWITCHER, SNAP, CLIPS, TINT, HOGS, FROZEN, QUIT, DARK, ACCEL,
+            EXTENSIONS, HIDDEN,
+        ],
     }
 }
 
+// Look and Options put their switches under headings, two to a row, so they don't
+// read as one long list. The counts follow the order in flips
 pub fn groups(page: Page) -> &'static [(&'static str, usize)] {
     match page {
-        Page::Look => &[("Taskbar", 3), ("Color", 2), ("Desktop widgets", 3)],
-        Page::Options => &[("Startup", 2), ("Extras", 4), ("Windows", 4)],
+        Page::Look => &[("Taskbar and top bar", 4), ("Color", 2), ("Desktop widgets", 3)],
+        Page::Options => &[("Startup", 2), ("Extras", 4), ("When it lags", 3), ("Windows", 4)],
         _ => &[],
     }
 }
@@ -378,7 +395,7 @@ pub const tools: [Page; 4] = [Page::Network, Page::System, Page::Look, Page::Opt
 
 pub fn tool_rect(i: usize) -> Rc {
     let w = (set_w - 16.0 - 18.0) / 4.0;
-    rc(pad + 8.0 + i as f32 * (w + 6.0), flip_rect(GAME).bottom + 6.0, w, 46.0)
+    rc(pad + 8.0 + i as f32 * (w + 6.0), flip_rect(AWAKE).bottom + 6.0, w, 46.0)
 }
 
 pub fn back_rect() -> Rc {
@@ -526,6 +543,9 @@ struct Desk {
     // the full text is dropped down under it
     peek: bool,
     ticks: u32,
+    // None while they're turned off
+    meters: Option<links::Meters>,
+    cpu_last: (u64, u64),
     taskbar_created: u32,
     shell_hook: u32,
     ask: Sender<Ask>,
@@ -745,7 +765,7 @@ impl Desk {
         if !self.tint || self.recolor.is_some() {
             return;
         }
-        let shade = tint::shade();
+        let shade = color::bar_shade();
         if shade != self.shade {
             self.shade = shade;
             self.tinted.clear();
@@ -753,14 +773,14 @@ impl Desk {
         self.tinted.retain(|h| self.snap.wins.iter().any(|w| w.hwnd == *h));
         for w in &self.snap.wins {
             if self.tinted.insert(w.hwnd) {
-                tint::apply(w.hwnd, shade);
+                color::tint_bar(w.hwnd, shade);
             }
         }
     }
 
     fn untint_windows(&mut self) {
         for h in self.tinted.drain() {
-            tint::clear(h);
+            color::clear_bar(h);
         }
     }
 
@@ -777,7 +797,7 @@ impl Desk {
 
     fn set_tint(&mut self, on: bool) {
         self.tint = on;
-        flags::TINT.set(on);
+        config::TINT.set(on);
         self.untint_windows();
         self.tint_windows();
     }
@@ -809,9 +829,9 @@ impl Desk {
         let (top_px, bar_px) = (self.px(top_h), self.px(bar_h));
         self.top_rect = reserve(self.top, ABE_TOP, top_px, &mon, &mut self.top_appbar, old_top);
         // windows only keeps space for its taskbar when auto-hide is off
-        let kept = taskbar::rect().filter(|r| {
+        let kept = winbar::rect().filter(|r| {
             self.replace
-                && !taskbar::auto_hides()
+                && !winbar::auto_hides()
                 && r.bottom == mon.bottom
                 && r.left <= mon.left
                 && r.right >= mon.right
@@ -835,13 +855,13 @@ impl Desk {
     }
     fn take_over(&mut self) {
         // never hide it without something to bring it back
-        self.guarded = self.guarded || taskbar::guard();
+        self.guarded = self.guarded || winbar::guard();
         if !self.guarded {
             return;
         }
         self.replace = true;
         self.place();
-        taskbar::hide();
+        winbar::hide();
         self.draw_bars();
     }
 
@@ -1106,6 +1126,7 @@ impl Desk {
             downloading,
             fresh: self.fresh,
             settings_open: self.sett_open,
+            meters: self.meters,
         };
         if self.renderer.draw_top(&s, self.scale, self.top_back.as_ref(), &layout, &v).is_ok() {
             blit(self.top, POINT { x: r.left, y: r.top }, &s, 255);
@@ -1679,7 +1700,7 @@ impl Desk {
                 }
                 Feed::Wall(picture, accent) => {
                     self.wall = picture;
-                    let accent = if flags::WALL.get() { accent } else { Some(color::own()) };
+                    let accent = if config::WALL.get() { accent } else { Some(color::own()) };
                     self.set_color(accent);
                     self.slice_wallpaper(&primary().0);
                 }
@@ -1731,9 +1752,17 @@ impl Desk {
 
     fn timer(&mut self) {
         self.ticks = self.ticks.wrapping_add(1);
+        // every two seconds
+        if self.ticks.is_multiple_of(8) {
+            let m = config::METERS.get().then(|| links::meters(&mut self.cpu_last));
+            if m != self.meters {
+                self.meters = m;
+                self.draw_top();
+            }
+        }
         if self.replace {
-            taskbar::hide(); // Explorer sometimes shows it again
-        } else if self.ticks.is_multiple_of(4) && taskbar::available() {
+            winbar::hide(); // Explorer sometimes shows it again
+        } else if self.ticks.is_multiple_of(4) && winbar::available() {
             self.take_over(); // another taskbar app has gone
         }
         if self.card_since.is_some() && self.hover != Some(Hit::Media) && self.tracking != self.card
@@ -1773,6 +1802,7 @@ impl Desk {
             self.top_layout().hit(
                 !self.toasts.is_empty() && !self.panel_open,
                 self.media.is_some(),
+                self.meters.map_or(0, |m| if m.battery.is_some() { 3 } else { 2 }),
                 x,
                 y,
             )
@@ -1959,7 +1989,7 @@ impl Desk {
                     return None;
                 }
                 if i == WALL {
-                    flags::WALL.set(on);
+                    config::WALL.set(on);
                     if on {
                         self.set_color(wallpaper_accent(self.wall.as_ref()));
                         return None;
@@ -1967,11 +1997,33 @@ impl Desk {
                     return Some(Act::Pick);
                 }
                 if i == START {
-                    flags::START.set(on);
+                    config::START.set(on);
+                    return None;
+                }
+                if i == AWAKE {
+                    settings::keep_awake(on);
+                    return None;
+                }
+                if i == METERS {
+                    config::METERS.set(on);
+                    self.meters = on.then(|| links::meters(&mut self.cpu_last));
+                    self.draw_top();
                     return None;
                 }
                 if i == UPDATES {
-                    flags::UPDATES.set(on);
+                    config::UPDATES.set(on);
+                    return None;
+                }
+                if i == HOGS {
+                    config::HOGS.set(on);
+                    return None;
+                }
+                if i == FROZEN {
+                    config::FROZEN.set(on);
+                    return None;
+                }
+                if i == QUIT {
+                    config::QUIT.set(on);
                     return None;
                 }
                 if i >= CLOCK {
@@ -1979,7 +2031,7 @@ impl Desk {
                     return None;
                 }
                 if i == SECOND {
-                    flags::SECOND.set(on);
+                    config::SECOND.set(on);
                     second::tell();
                     return None;
                 }
@@ -1988,6 +2040,7 @@ impl Desk {
             }
             Hit::Power(i) => Some(Act::Power(i)),
             Hit::More => Some(Act::Uri(self.page.uri())),
+            Hit::Meters => Some(Act::Uri("taskmgr.exe")),
             Hit::CheckNow => {
                 crate::updates::check_now();
                 None
@@ -2929,7 +2982,7 @@ pub fn start(instance: HINSTANCE) -> Result<()> {
             slots: HashMap::new(),
             accent: None,
             recolor: None,
-            tint: flags::TINT.get(),
+            tint: config::TINT.get(),
             tinted: HashSet::new(),
             shade: 0,
             media: None,
@@ -2942,6 +2995,8 @@ pub fn start(instance: HINSTANCE) -> Result<()> {
             arrived: Instant::now(),
             peek: false,
             ticks: 0,
+            meters: None,
+            cpu_last: (0, 0),
             taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
             shell_hook: RegisterWindowMessageW(w!("SHELLHOOK")),
             ask,
@@ -2971,7 +3026,7 @@ pub fn start(instance: HINSTANCE) -> Result<()> {
         DESK.with(|d| *d.borrow_mut() = Some(desk));
         with(|d| {
             // if another taskbar app is running, the timer keeps checking
-            if taskbar::available() {
+            if winbar::available() {
                 d.take_over();
             }
             if !d.replace {
@@ -2996,7 +3051,7 @@ pub fn stop() {
         release(d.bar, &mut d.appbar);
         release(d.top, &mut d.top_appbar);
         if d.replace {
-            taskbar::restore();
+            winbar::restore();
         }
     });
 }
@@ -3038,10 +3093,12 @@ mod tests {
             assert!(l.quick().right <= l.bell().left && l.bell().right <= w);
             assert!(l.clock().right <= l.ticker().left && l.clock().right <= l.media().left);
             let mid = l.ticker().left + 5.0;
-            assert_eq!(l.hit(true, true, mid, 1.0), Some(Hit::Ticker));
-            assert_eq!(l.hit(false, false, mid, 1.0), None);
-            assert_eq!(l.hit(false, true, w / 2.0, 1.0), Some(Hit::Media));
-            assert!(l.media().right <= l.drop().left);
+            assert_eq!(l.hit(true, true, 3, mid, 1.0), Some(Hit::Ticker));
+            assert_eq!(l.hit(false, false, 0, mid, 1.0), None);
+            assert_eq!(l.hit(false, true, 3, w / 2.0, 1.0), Some(Hit::Media));
+            let m = l.meters(3);
+            assert!(l.media().right <= m.left && l.ticker().right <= m.left);
+            assert!(m.right <= l.drop().left);
         }
     }
 

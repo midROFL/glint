@@ -1,0 +1,10 @@
+pub mod apps;
+pub mod calc;
+pub mod clips;
+pub mod commands;
+pub mod emoji;
+pub mod files;
+pub mod recent;
+pub mod search;
+pub mod thumbs;
+pub mod web;

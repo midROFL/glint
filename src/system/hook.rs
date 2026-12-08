@@ -3,7 +3,7 @@
 // dragged with Shift
 
 use crate::popup::{self, Key};
-use crate::{desk, flags, snap, switcher};
+use crate::{config, desk, hogs, snap, switcher};
 use std::cell::{Cell, RefCell};
 use windows::Win32::Foundation::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -79,7 +79,7 @@ fn volume_key(vk: VIRTUAL_KEY) -> Option<Key> {
 
 // true when the key is ours and nobody else should see it
 fn take(vk: VIRTUAL_KEY, is_down: bool, alt: bool) -> bool {
-    if let Some(key) = volume_key(vk).filter(|_| flags::POPUP.get()) {
+    if let Some(key) = volume_key(vk).filter(|_| config::POPUP.get()) {
         if is_down {
             popup::press(key);
         }
@@ -113,10 +113,10 @@ fn take(vk: VIRTUAL_KEY, is_down: bool, alt: bool) -> bool {
     // Windows keeps these for itself, so they can't be registered the usual way
     if is_down && (held(VK_LWIN) || held(VK_RWIN)) && !held(VK_CONTROL) {
         match vk {
-            VK_V if held(VK_SHIFT) && !alt && flags::CLIPS.get() => unsafe {
+            VK_V if held(VK_SHIFT) && !alt && config::CLIPS.get() => unsafe {
                 let _ = PostMessageW(Some(TARGET.get()), WM_CLIPS, WPARAM(0), LPARAM(0));
             },
-            VK_LEFT | VK_RIGHT if alt && !held(VK_SHIFT) && flags::SNAP.get() => {
+            VK_LEFT | VK_RIGHT if alt && !held(VK_SHIFT) && config::SNAP.get() => {
                 snap::tell(snap::WM_STEP, (vk == VK_RIGHT) as usize);
             }
             _ => return false,
@@ -124,9 +124,14 @@ fn take(vk: VIRTUAL_KEY, is_down: bool, alt: bool) -> bool {
         mask();
         return true;
     }
+    // Windows leaves the Alt flag off when Ctrl is down too, since together they can be AltGr
+    if is_down && vk == VK_END && held(VK_MENU) && held(VK_CONTROL) && config::QUIT.get() {
+        std::thread::spawn(hogs::force_quit);
+        return true;
+    }
     let alone = !held(VK_CONTROL) && !held(VK_LWIN) && !held(VK_RWIN);
     // games get the one from Windows
-    if is_down && vk == VK_TAB && alt && alone && flags::SWITCHER.get() && !desk::fullscreen() {
+    if is_down && vk == VK_TAB && alt && alone && config::SWITCHER.get() && !desk::fullscreen() {
         SWITCHING.set(true);
         mask();
         switcher::tell(switcher::WM_STEP, held(VK_SHIFT));

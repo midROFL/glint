@@ -34,6 +34,21 @@ pub fn list_version(v: &str) {
     set_text(w!("DisplayVersion"), v);
 }
 
+// a copy anywhere else, like downloads, moves itself in; builds in a target folder stay put
+pub fn should_move() -> bool {
+    let Ok(exe) = std::env::current_exe() else { return false };
+    let build = exe.ancestors().any(|d| d.file_name().is_some_and(|n| n == "target"));
+    !build && !running_installed()
+}
+
+// compared as real paths: LOCALAPPDATA can hold a short name like JOHNSM~1 while the
+// running copy has the long one
+pub fn running_installed() -> bool {
+    let real = |p: PathBuf| std::fs::canonicalize(p).ok();
+    let me = std::env::current_exe().ok().and_then(real);
+    me.is_some() && me == installed().and_then(real)
+}
+
 pub fn is_setup() -> bool {
     let exe = std::env::current_exe().ok();
     exe.and_then(|e| Some(is_setup_name(&e.file_stem()?.to_string_lossy()))).unwrap_or(false)
@@ -115,16 +130,24 @@ fn list_app(dir: &Path, exe: &Path) {
     set_number(w!("NoRepair"), 1);
 }
 
-pub fn install() {
-    let Some(dir) = home() else { return };
-    if !ask(w!("Install Glint? It replaces the Windows taskbar while it's running.")) {
-        return;
+// it can't delete itself while it's running
+fn later(what: &str) {
+    let line = format!("/c ping -n 4 127.0.0.1 >nul & {what}");
+    let _ = Command::new("cmd").raw_arg(line).creation_flags(no_window).spawn();
+}
+
+// false when it didn't get as far as starting the installed copy
+pub fn install(moving: bool) -> bool {
+    let Some(dir) = home() else { return false };
+    if !moving && !ask(w!("Install Glint? It replaces the Windows taskbar while it's running.")) {
+        return false;
     }
-    let auto = ask(w!("Start Glint when you sign in?"));
+    let auto = autostart::enabled() || ask(w!("Start Glint when you sign in?"));
     quit_running();
     let exe = dir.join("glint.exe");
     if let Err(e) = std::fs::create_dir_all(&dir).and_then(|_| copy(&exe)) {
-        return say(&format!("Glint could not be installed.\n\n{e}"));
+        say(&format!("Glint could not be installed.\n\n{e}"));
+        return false;
     }
     if add_shortcut(&exe).is_err() {
         say("Glint is installed, but it could not be added to the Start menu.");
@@ -137,7 +160,12 @@ pub fn install() {
     }
     if run.spawn().is_err() {
         say("Glint is installed, but it could not be started.");
+        return false;
     }
+    if let (true, Ok(from)) = (moving, std::env::current_exe()) {
+        later(&format!("del /q \"{}\"", from.display()));
+    }
+    true
 }
 
 pub fn uninstall() {
@@ -158,11 +186,8 @@ pub fn uninstall() {
     if let (true, Some(data)) = (settings, std::env::var_os("APPDATA")) {
         let _ = std::fs::remove_dir_all(PathBuf::from(data).join("Glint"));
     }
-    // it can't delete itself while it's running
-    let (exe, dir) = (dir.join("glint.exe"), dir.display());
-    let wait = "ping -n 4 127.0.0.1 >nul";
-    let line = format!("/c {wait} & del /q \"{}\" & rmdir \"{dir}\"", exe.display());
-    let _ = Command::new("cmd").raw_arg(line).creation_flags(no_window).spawn();
+    let exe = dir.join("glint.exe");
+    later(&format!("del /q \"{}\" & rmdir \"{}\"", exe.display(), dir.display()));
 }
 
 #[cfg(test)]

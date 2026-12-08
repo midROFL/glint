@@ -22,12 +22,12 @@ static LOOK: [AtomicU32; 4] = [
 static PACK: Mutex<String> = Mutex::new(String::new());
 
 const built_in: [(&str, &str); 6] = [
-    ("Glint", include_str!("../themes/Glint.txt")),
-    ("Clear", include_str!("../themes/Clear.txt")),
-    ("Smoke", include_str!("../themes/Smoke.txt")),
-    ("Soft", include_str!("../themes/Soft.txt")),
-    ("Sharp", include_str!("../themes/Sharp.txt")),
-    ("Mono", include_str!("../themes/Mono.txt")),
+    ("Glint", include_str!("../../themes/Glint.txt")),
+    ("Clear", include_str!("../../themes/Clear.txt")),
+    ("Smoke", include_str!("../../themes/Smoke.txt")),
+    ("Soft", include_str!("../../themes/Soft.txt")),
+    ("Sharp", include_str!("../../themes/Sharp.txt")),
+    ("Mono", include_str!("../../themes/Mono.txt")),
 ];
 
 fn home() -> Option<PathBuf> {
@@ -117,16 +117,13 @@ pub fn set_tint(on: bool) {
 }
 
 pub fn load() {
-    if let Some(t) = home().and_then(|d| std::fs::read_to_string(d.join("theme.txt")).ok()) {
+    if let Some(t) = crate::config::get("theme") {
         use_text(&t);
     }
 }
 
 pub fn save() {
-    if let Some(dir) = home() {
-        let _ = std::fs::create_dir_all(&dir);
-        let _ = std::fs::write(dir.join("theme.txt"), text());
-    }
+    crate::config::set("theme", &text());
 }
 
 fn use_text(text: &str) {

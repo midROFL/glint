@@ -1,7 +1,7 @@
 // the weather for a place typed into the launcher, from open-meteo.com
 
-use crate::{flags, web};
-use std::path::PathBuf;
+use crate::config;
+use crate::web;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::time::Duration;
 use windows::core::*;
@@ -35,10 +35,6 @@ struct Place {
     name: String,
 }
 
-fn file() -> Option<PathBuf> {
-    Some(PathBuf::from(std::env::var_os("APPDATA")?).join("Glint").join("weather.txt"))
-}
-
 fn parse(text: &str) -> Option<Place> {
     let mut parts = text.trim().splitn(3, ' ');
     let lat = parts.next()?.parse().ok()?;
@@ -47,16 +43,11 @@ fn parse(text: &str) -> Option<Place> {
 }
 
 fn saved() -> Option<Place> {
-    parse(&std::fs::read_to_string(file()?).ok()?)
+    parse(&config::get("weather")?)
 }
 
 fn save(p: &Place) {
-    if let Some(f) = file() {
-        if let Some(d) = f.parent() {
-            let _ = std::fs::create_dir_all(d);
-        }
-        let _ = std::fs::write(f, format!("{} {} {}", p.lat, p.lon, p.name));
-    }
+    config::set("weather", &format!("{} {} {}", p.lat, p.lon, p.name));
 }
 
 struct Net(*mut std::ffi::c_void);
@@ -211,7 +202,7 @@ fn work(rx: Receiver<Ask>, tx: Sender<Weather>, target: isize, msg: u32) {
             Err(RecvTimeoutError::Disconnected) => return,
         };
         wait = often;
-        if !flags::WEATHER.get() {
+        if !config::WEATHER.get() {
             continue;
         }
         let now = problem.or_else(|| {

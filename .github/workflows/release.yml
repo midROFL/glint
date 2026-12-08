@@ -1,0 +1,52 @@
+name: Release
+
+# a new version in Cargo.toml becomes a release with glint.exe, so the tag always
+# matches the version the app thinks it is (auto-update compares the two)
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Find the version
+        id: version
+        shell: bash
+        run: |
+          tag=$(grep -m1 '^version' Cargo.toml | cut -d '"' -f2)
+          # tags are like 1.7, not 1.7.0
+          if [[ $tag == *.*.0 ]]; then tag=${tag%.0}; fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if [ -n "$(git ls-remote --tags origin "refs/tags/$tag")" ]; then
+            echo "$tag is already out"
+            echo "new=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "new=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: Swatinem/rust-cache@v2
+        if: steps.version.outputs.new == 'true'
+
+      - name: Test
+        if: steps.version.outputs.new == 'true'
+        run: cargo test --release
+
+      - name: Build
+        if: steps.version.outputs.new == 'true'
+        run: cargo build --release
+
+      - name: Release
+        if: steps.version.outputs.new == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=${{ steps.version.outputs.tag }}
+          gh release create "$tag" target/release/glint.exe --target "$GITHUB_SHA" \
+            --title "$tag" --generate-notes

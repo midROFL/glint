@@ -1,7 +1,8 @@
 // all of it runs on a worker thread: monitors and radios can be slow to answer
 
 use crate::feed::{Feed, WM_FEED};
-use crate::{autostart, flags, sound, theme, zoom};
+use crate::{autostart, config, sound, theme, zoom};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use windows::core::*;
 use windows::Devices::Radios::{Radio, RadioAccessStatus, RadioKind, RadioState};
@@ -11,6 +12,9 @@ use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTOPRIMARY};
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::*;
 use windows::Win32::System::Com::*;
+use windows::Win32::System::Power::{
+    SetThreadExecutionState, ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED,
+};
 use windows::Win32::System::Registry::*;
 use windows::Win32::UI::Shell::{SHChangeNotify, SHCNE_ASSOCCHANGED, SHCNF_IDLIST};
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -36,7 +40,7 @@ pub const slider_names: [&str; max_sliders] = [
     "Blur",
 ];
 
-pub const max_toggles: usize = 22;
+pub const max_toggles: usize = 27;
 pub const WIFI: usize = 0;
 pub const BLUETOOTH: usize = 1;
 pub const MIC: usize = 2;
@@ -61,6 +65,11 @@ pub const MONO: usize = 18;
 pub const START: usize = 19;
 pub const WALL: usize = 20;
 pub const UPDATES: usize = 21;
+pub const AWAKE: usize = 22;
+pub const METERS: usize = 23;
+pub const HOGS: usize = 24;
+pub const FROZEN: usize = 25;
+pub const QUIT: usize = 26;
 
 pub const toggle_look: [(&str, &str); max_toggles] = [
     ("\u{E701}", "Wi-Fi"),
@@ -85,7 +94,25 @@ pub const toggle_look: [(&str, &str); max_toggles] = [
     ("\u{E8A9}", "Start menu"),
     ("\u{E771}", "From wallpaper"),
     ("\u{E895}", "Auto-update"),
+    ("\u{EC32}", "Keep awake"),
+    ("\u{E950}", "System meters"),
+    ("\u{E7BA}", "Hog warning"),
+    ("\u{E916}", "Frozen apps"),
+    ("\u{E711}", "Ctrl+Alt+End"),
 ];
+
+static AWAKE_ON: AtomicBool = AtomicBool::new(false);
+
+// stops sleep and the screen going dark. Windows ties this to the thread that asks,
+// so it's the desk's, which lasts as long as Glint
+pub fn keep_awake(on: bool) {
+    AWAKE_ON.store(on, Ordering::Relaxed);
+    let mut want = ES_CONTINUOUS;
+    if on {
+        want |= ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED;
+    }
+    unsafe { SetThreadExecutionState(want) };
+}
 
 // `None` means this PC doesn't have it.
 #[derive(Clone, Default, PartialEq, Debug)]
@@ -303,19 +330,24 @@ fn read() -> State {
     s.toggles[EXTENSIONS] = Some(get(explorer, w!("HideFileExt")) == Some(0));
     s.toggles[HIDDEN] = Some(get(explorer, w!("Hidden")) == Some(1));
     s.toggles[AUTOSTART] = Some(autostart::enabled());
-    s.toggles[TINT] = Some(flags::TINT.get());
-    s.toggles[SWITCHER] = Some(flags::SWITCHER.get());
-    s.toggles[SNAP] = Some(flags::SNAP.get());
-    s.toggles[CLIPS] = Some(flags::CLIPS.get());
-    s.toggles[SECOND] = Some(flags::SECOND.get());
-    s.toggles[POPUP] = Some(flags::POPUP.get());
-    s.toggles[CLOCK] = Some(flags::CLOCK.get());
-    s.toggles[WEATHER] = Some(flags::WEATHER.get());
-    s.toggles[MUSIC] = Some(flags::MUSIC.get());
+    s.toggles[TINT] = Some(config::TINT.get());
+    s.toggles[SWITCHER] = Some(config::SWITCHER.get());
+    s.toggles[SNAP] = Some(config::SNAP.get());
+    s.toggles[CLIPS] = Some(config::CLIPS.get());
+    s.toggles[SECOND] = Some(config::SECOND.get());
+    s.toggles[POPUP] = Some(config::POPUP.get());
+    s.toggles[CLOCK] = Some(config::CLOCK.get());
+    s.toggles[WEATHER] = Some(config::WEATHER.get());
+    s.toggles[MUSIC] = Some(config::MUSIC.get());
     s.toggles[MONO] = Some(theme::tint_amount() > 0.0);
-    s.toggles[START] = Some(flags::START.get());
-    s.toggles[WALL] = Some(flags::WALL.get());
-    s.toggles[UPDATES] = Some(flags::UPDATES.get());
+    s.toggles[START] = Some(config::START.get());
+    s.toggles[WALL] = Some(config::WALL.get());
+    s.toggles[UPDATES] = Some(config::UPDATES.get());
+    s.toggles[AWAKE] = Some(AWAKE_ON.load(Ordering::Relaxed));
+    s.toggles[HOGS] = Some(config::HOGS.get());
+    s.toggles[FROZEN] = Some(config::FROZEN.get());
+    s.toggles[QUIT] = Some(config::QUIT.get());
+    s.toggles[METERS] = Some(config::METERS.get());
     s.sliders[GLASS..].copy_from_slice(&theme::sliders());
     s
 }
@@ -350,10 +382,10 @@ fn toggle(which: usize, on: bool) {
         }
         ACCEL => set_acceleration(on),
         AUTOSTART => autostart::set(on),
-        SWITCHER => flags::SWITCHER.set(on),
-        SNAP => flags::SNAP.set(on),
-        CLIPS => flags::CLIPS.set(on),
-        POPUP => flags::POPUP.set(on),
+        SWITCHER => config::SWITCHER.set(on),
+        SNAP => config::SNAP.set(on),
+        CLIPS => config::CLIPS.set(on),
+        POPUP => config::POPUP.set(on),
         EXTENSIONS => {
             set(explorer, w!("HideFileExt"), !on as u32);
             refresh_folders();

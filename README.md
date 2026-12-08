@@ -9,17 +9,17 @@ A glassy taskbar, top bar and app launcher for Windows, written in Rust. It repl
 - **Alt+Tab:** live pictures of your windows.
 - **Snapping:** hold Shift while dragging a window to drop it into a zone, and press 1 to 5 to change the layout. Win+Alt+Left and Right move the window in use.
 - **Taskbar:** your pinned and open apps. Drag icons to reorder them, or right-click an app in the launcher to add or remove it. Hover for window previews, scroll to switch windows, Ctrl+scroll for that app's volume, middle-click for a new window and right-click for recent files.
-- **Top bar:** clock, calendar with a timer and alarms, what's playing, notifications, Firefox downloads and a box for tray icons.
+- **Top bar:** clock, calendar with a timer and alarms, what's playing, notifications, Firefox downloads, processor, memory and battery use, and a box for tray icons.
 - **Other monitors:** a taskbar with just the windows there. Turn it off in Settings, Look.
 - **Volume popup:** replaces the one from Windows. Ctrl and the volume keys change brightness.
 - **Desktop widgets:** a clock, what's playing and the weather. Turn on the ones you want in Settings, Look. Type "weather Paris" in the launcher to pick a place, and drag them where you like.
 - **Themes:** small text files. Make one with the sliders in Settings, Look, or put one you got from someone in `%APPDATA%\Glint\themes`. Icon tint turns app icons toward one color.
 - **Icon packs:** put a folder of `.png` or `.ico` files in the themes folder and add `icons = <folder name>` to a theme. Name each picture after the program (`firefox.png`) or the app (`Calculator.png`). Apps without a picture keep their usual icon.
-- **Settings:** volume and where sound plays, brightness, Wi-Fi, Bluetooth with battery levels, network speed, TCP connections, interface size, title bar color and a few Windows toggles.
+- **Settings:** volume and where sound plays, brightness, Wi-Fi, Bluetooth with battery levels, keep awake, a warning when an app hogs the processor or memory or stops responding, Ctrl+Alt+End to end the app in front, network speed, TCP connections, interface size, title bar color and a few Windows toggles.
 
 ## Install
 
-Download `glint.exe` from [Releases](https://github.com/midROFL/glint/releases) and run it. It installs for you only, so it doesn't need administrator rights. Remove it again in Windows Settings, under installed apps.
+Download `glint.exe` from [Releases](https://github.com/midROFL/glint/releases) and run it. It moves itself out of your downloads into your user folder and installs for you only, so it doesn't need administrator rights. Remove it again in Windows Settings, under installed apps.
 
 Windows may warn that it doesn't know the app, since it isn't signed.
 
@@ -35,7 +35,9 @@ cargo build --release
 
 Then run `target\release\glint.exe`. To quit, right-click an empty part of the taskbar and pick **Quit Glint**. The Windows taskbar comes back when it closes. If it ever doesn't, restart Windows Explorer from Task Manager.
 
-The installer is the same file with a different name. Copy `glint.exe` to `glint-setup.exe` to make one.
+A build run from the `target` folder stays where it is. To try installing one, copy `glint.exe` to `glint-setup.exe` and run that.
+
+To release, change the version in `Cargo.toml` and push to `main`. GitHub runs the tests, builds `glint.exe` and publishes it as a release named after the version (`1.7.0` becomes `1.7`).
 
 ## Firefox add-on
 
@@ -58,7 +60,7 @@ To try changes to it, open `about:debugging`, pick **This Firefox**, **Load Temp
 - Weather comes from [Open-Meteo](https://open-meteo.com). Nothing is sent until you pick a place.
 - Alarms only ring while Glint is running and the PC is awake.
 
-Settings are saved in `%APPDATA%\Glint`.
+Settings are saved in `%APPDATA%\Glint\config.yaml`. Edit it by hand only while Glint isn't running, or it writes over your changes.
 
 ## Development
 

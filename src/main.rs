@@ -2,48 +2,21 @@
 #![allow(non_upper_case_globals)]
 
 mod anim;
-mod apps;
-mod autostart;
-mod calc;
-mod calendar;
-mod clips;
-mod color;
-mod commands;
-mod desk;
-mod downloads;
-mod emoji;
-mod feed;
-mod files;
-mod firefox;
-mod flags;
-mod guide;
-mod hook;
-mod install;
-mod links;
-mod media;
-mod mixer;
-mod pins;
-mod popup;
+mod launcher;
 #[cfg(debug_assertions)]
 mod preview;
-mod recent;
 mod render;
-mod search;
-mod second;
-mod settings;
-mod snap;
-mod sound;
-mod switcher;
+mod setup;
+mod system;
 mod taskbar;
-mod theme;
-mod thumbs;
-mod tint;
-mod tray;
-mod updates;
-mod weather;
-mod web;
-mod widgets;
-mod zoom;
+mod topbar;
+
+// so every part is crate::name, wherever its folder is
+use launcher::{apps, calc, clips, commands, emoji, files, recent, search, thumbs, web};
+use setup::{autostart, color, config, install, settings, theme, updates, zoom};
+use system::{ask, firefox, guide, hogs, hook, mixer, sound};
+use taskbar::{desk, pins, second, snap, switcher, tray, winbar};
+use topbar::{calendar, downloads, feed, links, media, popup, weather, widgets};
 
 use apps::AppEntry;
 use commands::Command;
@@ -428,14 +401,14 @@ impl App {
     fn prepare(&mut self, clips: bool) {
         self.clip_mode = clips;
         // recent copies keep the launcher's shape
-        self.start = flags::START.get() && !clips;
+        self.start = config::START.get() && !clips;
         self.all = false;
         self.side = None;
         self.place();
         self.query.clear();
         self.file_icons.clear();
         self.renderer.forget_files();
-        if !flags::CLIPS.get() {
+        if !config::CLIPS.get() {
             self.clips.clear();
         }
         self.refilter();
@@ -892,7 +865,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_CLIPS => show_clips(),
         WM_CLIPBOARDUPDATE => {
             with(|a| {
-                if flags::CLIPS.get() {
+                if config::CLIPS.get() {
                     if let Some(text) = clips::read(hwnd) {
                         clips::add(&mut a.clips, text);
                         if a.clip_mode {
@@ -1030,7 +1003,7 @@ fn main() -> Result<()> {
         let args: Vec<String> = std::env::args().collect();
         if args.len() >= 3 && args[1] == "--restore" {
             if let Ok(pid) = args[2].parse() {
-                taskbar::wait_and_restore(pid);
+                winbar::wait_and_restore(pid);
             }
             return Ok(());
         }
@@ -1048,7 +1021,10 @@ fn main() -> Result<()> {
         }
 
         if install::is_setup() {
-            install::install();
+            install::install(false);
+            return Ok(());
+        }
+        if install::should_move() && install::install(true) {
             return Ok(());
         }
         if args.iter().any(|a| a == "--uninstall") {
@@ -1120,7 +1096,9 @@ fn main() -> Result<()> {
         widgets::start(instance)?;
         guide::start(instance)?;
         firefox::register();
-        updates::start(instance)?;
+        ask::start(instance)?;
+        updates::start();
+        hogs::start();
         pump();
         hook::remove();
         if updates::restarting() {

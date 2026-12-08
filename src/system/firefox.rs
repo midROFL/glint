@@ -2,7 +2,7 @@
 // starts another copy of Glint to talk to, so that copy only passes things along
 
 use crate::color::{self, accent_or, tinted};
-use crate::{cls, desk, downloads, tint};
+use crate::{cls, desk, downloads};
 use std::io::{Read, Write};
 use std::time::Duration;
 use windows::core::*;
@@ -58,7 +58,7 @@ pub fn unregister() {
 
 // named the way Firefox themes name them
 fn colors() -> String {
-    let bar = tint::shade();
+    let bar = color::bar_shade();
     let toolbar = tinted(0x444444, 0.6);
     let field = tinted(0x2C2C2C, 0.6);
     let menu = tinted(0x303030, 0.5);

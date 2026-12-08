@@ -1,9 +1,9 @@
 // a few screens about what there is, shown the first time
 
+use crate::config;
 use crate::render::{hit, pad, rc, Backdrop, Rc, Renderer, Surface};
 use crate::{blit, capture, desk, sound};
 use std::cell::RefCell;
-use std::path::PathBuf;
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -110,11 +110,6 @@ fn with<R>(f: impl FnOnce(&mut Guide) -> R) -> Option<R> {
     GUIDE.with(|g| g.try_borrow_mut().ok().and_then(|mut g| g.as_mut().map(f)))
 }
 
-// only there once it has been seen
-fn file() -> Option<PathBuf> {
-    Some(PathBuf::from(std::env::var_os("APPDATA")?).join("Glint").join("guide.txt"))
-}
-
 impl Guide {
     fn px(&self, v: f32) -> i32 {
         (v * self.scale).round() as i32
@@ -185,12 +180,7 @@ fn close(hwnd: HWND) {
     unsafe {
         let _ = ShowWindow(hwnd, SW_HIDE);
     }
-    if let Some(f) = file() {
-        if let Some(d) = f.parent() {
-            let _ = std::fs::create_dir_all(d);
-        }
-        let _ = std::fs::write(f, "seen");
-    }
+    config::set("guide", "seen");
 }
 
 fn step(hwnd: HWND, next: bool) {
@@ -265,7 +255,7 @@ pub fn start(instance: HINSTANCE) -> Result<()> {
             scale: 1.0,
         };
         GUIDE.with(|g| *g.borrow_mut() = Some(guide));
-        if file().is_some_and(|f| !f.exists()) {
+        if config::get("guide").is_none() {
             SetTimer(Some(hwnd), 1, 1500, None);
         }
     }

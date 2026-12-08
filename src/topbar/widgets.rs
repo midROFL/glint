@@ -1,13 +1,13 @@
 // a clock, the weather and what's playing, on the desktop behind the windows
 
+use crate::config::{self, Flag};
 use crate::feed;
-use crate::flags::{self, Flag};
+
 use crate::media::Media;
 use crate::render::{pad, Renderer, Surface};
 use crate::weather::{self, Ask, Weather};
 use crate::{blit, desk};
 use std::cell::RefCell;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use windows::core::*;
@@ -25,7 +25,7 @@ static WINDOW: AtomicIsize = AtomicIsize::new(0);
 const CLOCK: usize = 0;
 const WEATHER: usize = 1;
 const MUSIC: usize = 2;
-static switches: [&Flag; 3] = [&flags::CLOCK, &flags::WEATHER, &flags::MUSIC];
+static switches: [&Flag; 3] = [&config::CLOCK, &config::WEATHER, &config::MUSIC];
 // without the space for the shadow
 pub const sizes: [(f32, f32); 3] = [(132.0, 132.0), (210.0, 72.0), (260.0, 72.0)];
 
@@ -99,13 +99,9 @@ pub fn set(i: usize, on: bool) {
 }
 
 pub fn set_place(name: String) {
-    flags::WEATHER.set(true);
+    config::WEATHER.set(true);
     with(|w| w.ask.send(Ask::Place(name)));
     tell();
-}
-
-fn file() -> Option<PathBuf> {
-    Some(PathBuf::from(std::env::var_os("APPDATA")?).join("Glint").join("places.txt"))
 }
 
 fn parse(text: &str) -> Option<[POINT; 3]> {
@@ -120,13 +116,8 @@ fn parse(text: &str) -> Option<[POINT; 3]> {
 }
 
 fn save(at: &[POINT; 3]) {
-    if let Some(f) = file() {
-        if let Some(d) = f.parent() {
-            let _ = std::fs::create_dir_all(d);
-        }
-        let text: String = at.iter().map(|p| format!("{} {}\n", p.x, p.y)).collect();
-        let _ = std::fs::write(f, text);
-    }
+    let text: String = at.iter().map(|p| format!("{} {}\n", p.x, p.y)).collect();
+    config::set("places", &text);
 }
 
 // down the right side of the main monitor
@@ -143,7 +134,7 @@ fn usual_places() -> [POINT; 3] {
 }
 
 fn load() -> [POINT; 3] {
-    let saved = file().and_then(|f| std::fs::read_to_string(f).ok()).and_then(|t| parse(&t));
+    let saved = config::get("places").and_then(|t| parse(&t));
     let mut at = saved.unwrap_or_else(usual_places);
     // the monitor it was on can be gone
     for (p, usual) in at.iter_mut().zip(usual_places()) {

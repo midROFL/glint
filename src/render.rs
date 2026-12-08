@@ -1,12 +1,13 @@
 use crate::anim;
 use crate::apps::Icon;
+use crate::ask;
 use crate::calendar::{self, Spot};
 use crate::color::{accent, accent_or, tint_icon, tinted};
 use crate::commands;
 use crate::desk::{
     art_rect, back_rect, box_cell, box_size, box_tip, card_rect, card_size, check_rect,
     chevron_rect, clear_rect, collar, flip_rect, flips, graph_rect, groups, heading_rect,
-    item_rect, items_visible, max_rows, max_toasts, media_button, more_rect, note_rect,
+    item_rect, items_visible, max_rows, max_toasts, media_button, meter_w, more_rect, note_rect,
     output_rect, panel_h, panel_size, pearl_head, pearl_window, pearl_x, power_rect, powers,
     row_button, row_rect, seek_rect, settings_size, slider_icon, slider_row, slider_track, sliders,
     themes_rect, toast_rect, toast_size, tool_rect, tools, BarLayout, Hit, TopLayout,
@@ -14,7 +15,7 @@ use crate::desk::{
 use crate::downloads::{self, Download, State};
 use crate::feed::{Note, Snap};
 use crate::guide;
-use crate::links::{max_points, rate, Info, Page};
+use crate::links::{max_points, rate, Info, Meters, Page};
 use crate::media::{self, Media};
 use crate::mixer::Sound;
 use crate::pins::{self, Pin};
@@ -23,7 +24,6 @@ use crate::settings::{self, slider_glyphs, slider_names, toggle_look};
 use crate::theme;
 use crate::thumbs::{self, Thumbs};
 use crate::tray::TrayIcon;
-use crate::updates;
 use crate::widgets::{Look, Time};
 use crate::zoom;
 use std::collections::HashMap;
@@ -191,6 +191,7 @@ pub struct TopView<'a> {
     // a download finished that hasn't been looked at
     pub fresh: bool,
     pub settings_open: bool,
+    pub meters: Option<Meters>,
 }
 pub struct PageView<'a> {
     pub page: Page,
@@ -929,6 +930,27 @@ impl Renderer {
                 }
             }
             let lift = |c: Rc| Rc { bottom: c.bottom - 1.0, ..c };
+            if let Some(m) = v.meters {
+                let mut shown =
+                    vec![("\u{E950}".to_string(), m.cpu), ("\u{E964}".into(), m.memory)];
+                if let Some((left, charging)) = m.battery {
+                    // the battery glyphs come in tenths, the charging ones after the others
+                    let first = if charging { 0xEBAB } else { 0xEBA0 };
+                    let glyph = char::from_u32(first + (left * 10.0).round() as u32);
+                    shown.push((glyph.map(String::from).unwrap_or_default(), left));
+                }
+                let c = l.meters(shown.len());
+                if v.hover == Some(Hit::Meters) {
+                    r.highlight(tile(c), 0.6 * r.glow)?;
+                }
+                for (k, (glyph, part)) in shown.iter().rev().enumerate() {
+                    let x = c.right - (k + 1) as f32 * meter_w;
+                    r.text(glyph, &r.glyph, lift(rc(x + 2.0, 0.0, 16.0, l.h)), 0xFFFFFF, 0.85)?;
+                    let pct = format!("{:.0}%", part * 100.0);
+                    let at = lift(rc(x + 19.0, 0.0, meter_w - 19.0, l.h));
+                    r.text(&pct, &r.label_left, at, 0xFFFFFF, 0.85)?;
+                }
+            }
             r.text(
                 if v.box_open { "\u{E70E}" } else { "\u{E70D}" },
                 &r.glyph,
@@ -1900,19 +1922,19 @@ impl Renderer {
         s: &Surface,
         scale: f32,
         back: Option<&Backdrop>,
-        body: &str,
+        q: &ask::Question,
         hover: Option<bool>,
     ) -> Result<()> {
+        let (glyph, title, body, yes, no) = ask::words(q);
         self.frame(s, scale, |r| {
-            let (w, h) = (updates::ask_w, updates::ask_h);
+            let (w, h) = (ask::ask_w, ask::ask_h);
             r.glass(rc(pad, pad, w, h), 9.0, back, (w + pad * 2.0, h + pad * 2.0))?;
-            let glyph = rc(pad + 12.0, pad + 10.0, 30.0, 30.0);
-            r.text("\u{E895}", &r.big_glyph, glyph, 0xFFFFFF, 1.0)?;
-            let title = "Want to update Glint now?";
-            r.text(title, &r.title, rc(pad + 52.0, pad + 9.0, w - 64.0, 16.0), 0xFFFFFF, 1.0)?;
-            r.text(body, &r.body, rc(pad + 52.0, pad + 27.0, w - 64.0, 16.0), 0xFFFFFF, 0.85)?;
-            r.button(updates::yes_rect(), "Yes", &r.label, hover == Some(true))?;
-            r.button(updates::no_rect(), "No", &r.label, hover == Some(false))
+            let at = rc(pad + 12.0, pad + 10.0, 30.0, 30.0);
+            r.text(glyph, &r.big_glyph, at, 0xFFFFFF, 1.0)?;
+            r.text(&title, &r.title, rc(pad + 52.0, pad + 9.0, w - 64.0, 16.0), 0xFFFFFF, 1.0)?;
+            r.text(&body, &r.body, rc(pad + 52.0, pad + 27.0, w - 64.0, 16.0), 0xFFFFFF, 0.85)?;
+            r.button(ask::yes_rect(), yes, &r.label, hover == Some(true))?;
+            r.button(ask::no_rect(), no, &r.label, hover == Some(false))
         })
     }
 

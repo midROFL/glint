@@ -2,8 +2,8 @@
 // user added or removed in Glint. Windows' own pins are only ever read.
 
 use crate::apps::{self, Icon};
+use crate::config;
 use crate::feed::{Feed, Snap, Win, WM_FEED};
-use std::path::PathBuf;
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -264,23 +264,12 @@ impl Prefs {
         added.chain(hidden).chain(self.order.iter().map(|o| format!("={o}\n"))).collect()
     }
 
-    fn file() -> Option<PathBuf> {
-        Some(PathBuf::from(std::env::var_os("APPDATA")?).join("Glint").join("taskbar.txt"))
-    }
-
     fn load() -> Self {
-        Self::file()
-            .and_then(|f| std::fs::read_to_string(f).ok())
-            .map(|t| Self::parse(&t))
-            .unwrap_or_default()
+        config::get("taskbar").map(|t| Self::parse(&t)).unwrap_or_default()
     }
 
     fn save(&self) {
-        let Some(f) = Self::file() else { return };
-        if let Some(d) = f.parent() {
-            let _ = std::fs::create_dir_all(d);
-        }
-        let _ = std::fs::write(f, self.text());
+        config::set("taskbar", &self.text());
     }
 
     // `app` is what `id` refers to; `windows` is every Windows pin.

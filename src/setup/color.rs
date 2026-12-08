@@ -1,9 +1,12 @@
 // the interface color, taken from the wallpaper
 
-use std::path::PathBuf;
+use crate::config;
+use crate::feed;
 use std::sync::atomic::{AtomicU32, Ordering};
-use windows::Win32::Foundation::COLORREF;
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::UI::Controls::Dialogs::{ChooseColorW, CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW};
+use windows::Win32::UI::WindowsAndMessaging::*;
 
 const unset: u32 = u32::MAX;
 static ACCENT: AtomicU32 = AtomicU32::new(unset);
@@ -12,14 +15,9 @@ pub fn set_accent(rgb: Option<u32>) {
     ACCENT.store(rgb.unwrap_or(unset), Ordering::Relaxed);
 }
 
-fn own_file() -> Option<PathBuf> {
-    Some(PathBuf::from(std::env::var_os("APPDATA")?).join("Glint").join("color.txt"))
-}
-
 // the color picker in Look for when it doesn't come from the wallpaper
 pub fn own() -> u32 {
-    let text = own_file().and_then(|f| std::fs::read_to_string(f).ok());
-    text.and_then(|t| u32::from_str_radix(t.trim(), 16).ok()).unwrap_or(0x3070C0)
+    config::get("color").and_then(|t| u32::from_str_radix(&t, 16).ok()).unwrap_or(0x3070C0)
 }
 
 pub fn pick() -> u32 {
@@ -38,9 +36,7 @@ pub fn pick() -> u32 {
     };
 
     let rgb = c.rgbResult.0.swap_bytes() >> 8;
-    if let Some(f) = own_file() {
-        let _ = std::fs::write(f, format!("{rgb:06X}"));
-    };
+    config::set("color", &format!("{rgb:06X}"));
     rgb
 }
 
@@ -169,6 +165,54 @@ pub fn dominant(bgra: &[u8]) -> Option<u32> {
     let avg = [0, 1, 2].map(|i| group(best).iter().map(|&b| bins[b][i]).sum::<f32>() / w);
     let (h, s, _) = to_hsl(pack(avg));
     Some(from_hsl(h, s.clamp(0.35, 0.72), 0.5))
+}
+
+// the interface color on other windows' title bars. Windows 11 only, older ones ignore it
+
+const white: u32 = 0xFFFFFF;
+
+// dark enough for white text
+pub fn bar_shade() -> u32 {
+    tinted(0x585858, 0.6)
+}
+
+fn has_title_bar(h: HWND) -> bool {
+    let style = unsafe { GetWindowLongPtrW(h, GWL_STYLE) } as u32;
+    style & WS_CAPTION.0 == WS_CAPTION.0
+}
+
+fn paint(h: HWND, bar: u32, text: u32) {
+    for (what, v) in
+        [(DWMWA_CAPTION_COLOR, bar), (DWMWA_BORDER_COLOR, bar), (DWMWA_TEXT_COLOR, text)]
+    {
+        unsafe {
+            let _ = DwmSetWindowAttribute(h, what, &v as *const _ as *const _, 4);
+        }
+    }
+}
+
+pub fn tint_bar(h: isize, rgb: u32) {
+    let h = HWND(h as *mut _);
+    if has_title_bar(h) {
+        // these colors are stored blue first
+        paint(h, rgb.swap_bytes() >> 8, white);
+    }
+}
+
+pub fn clear_bar(h: isize) {
+    let h = HWND(h as *mut _);
+    if has_title_bar(h) {
+        paint(h, DWMWA_COLOR_DEFAULT, DWMWA_COLOR_DEFAULT);
+    }
+}
+
+// for when Glint is gone and nobody knows which windows it painted
+pub fn clear_bars() {
+    for h in feed::all_windows() {
+        if unsafe { IsWindowVisible(h).as_bool() } {
+            clear_bar(h.0 as isize);
+        }
+    }
 }
 
 #[cfg(test)]

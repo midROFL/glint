@@ -10,7 +10,7 @@
 
 use crate::apps::{self, Icon};
 use crate::feed::{Feed, Step, WM_FEED};
-use crate::taskbar;
+use crate::winbar;
 use std::cell::RefCell;
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
@@ -203,7 +203,7 @@ fn handle(h: u32) -> HWND {
 }
 
 fn forward(msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    taskbar::tray().map_or(LRESULT(0), |t| pass_on(t, msg, wp, lp))
+    winbar::tray().map_or(LRESULT(0), |t| pass_on(t, msg, wp, lp))
 }
 
 fn pass_on(to: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -221,7 +221,7 @@ unsafe extern "system" fn list_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
     if matches!(msg, WM_PROGRESS_VALUE | WM_PROGRESS_STATE) {
         with(|t| t.progress(wp.0 as isize, msg, lp.0 as usize));
     }
-    let theirs = taskbar::tray().map(|t| GetPropW(t, list_prop)).filter(|h| !h.is_invalid());
+    let theirs = winbar::tray().map(|t| GetPropW(t, list_prop)).filter(|h| !h.is_invalid());
     theirs.map_or(LRESULT(0), |h| pass_on(HWND(h.0), msg, wp, lp))
 }
 
@@ -251,7 +251,7 @@ unsafe fn forward_appbar(wp: WPARAM, c: &COPYDATASTRUCT) -> Option<LRESULT> {
         return None;
     }
     let mut explorer = 0;
-    GetWindowThreadProcessId(taskbar::tray()?, Some(&mut explorer));
+    GetWindowThreadProcessId(winbar::tray()?, Some(&mut explorer));
     let copy = SHAllocShared(Some(view), size as u32, explorer);
     let mut result = None;
     if !copy.is_invalid() {
@@ -328,7 +328,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
 pub fn watch(tx: Sender<Feed>, target: isize) {
     std::thread::spawn(move || unsafe {
         // another shell (RetroBar, for example) already does this: wait for it to go
-        while taskbar::other_shell() || taskbar::tray().is_none() {
+        while winbar::other_shell() || winbar::tray().is_none() {
             std::thread::sleep(Duration::from_secs(3));
         }
         let _ = host(tx, target);
@@ -344,7 +344,7 @@ unsafe fn host(tx: Sender<Feed>, target: isize) -> Result<()> {
         ..Default::default()
     };
     RegisterClassW(&class);
-    let r = taskbar::rect().unwrap_or_default();
+    let r = winbar::rect().unwrap_or_default();
     let me = CreateWindowExW(
         WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
         cls,

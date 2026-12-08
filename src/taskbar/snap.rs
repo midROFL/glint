@@ -1,12 +1,11 @@
 // Window snapping: hold Shift while dragging a window to drop it into a zone, or
 // move the window in use between zones with Win+Alt+Left and Right.
 
+use crate::config;
 use crate::desk;
-use crate::flags;
 use crate::render::{Rc, Renderer, Surface};
 use crate::{blit, sound};
 use std::cell::RefCell;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -34,23 +33,13 @@ pub const layouts: [&[Zone]; 5] = [
     &[(0.0, 0.0, 0.5, 0.5), (0.5, 0.0, 1.0, 0.5), (0.0, 0.5, 0.5, 1.0), (0.5, 0.5, 1.0, 1.0)],
 ];
 
-fn file() -> Option<PathBuf> {
-    Some(PathBuf::from(std::env::var_os("APPDATA")?).join("Glint").join("layout.txt"))
-}
-
 fn saved() -> usize {
-    let n =
-        file().and_then(|f| std::fs::read_to_string(f).ok()).and_then(|s| s.trim().parse().ok());
+    let n = config::get("layout").and_then(|s| s.parse().ok());
     n.filter(|&n| n < layouts.len()).unwrap_or(0)
 }
 
 fn save(n: usize) {
-    if let Some(f) = file() {
-        if let Some(d) = f.parent() {
-            let _ = std::fs::create_dir_all(d);
-        }
-        let _ = std::fs::write(f, n.to_string());
-    }
+    config::set("layout", &n.to_string());
 }
 
 fn zone_rects(layout: usize, work: &RECT) -> Vec<RECT> {
@@ -176,7 +165,7 @@ fn place(h: HWND, to: &RECT) {
 
 impl Snap {
     fn start(&mut self, h: HWND) {
-        if !flags::SNAP.get() || !can_resize(h) || resizing(h, cursor()) {
+        if !config::SNAP.get() || !can_resize(h) || resizing(h, cursor()) {
             return;
         }
         self.held = Some(h);
@@ -259,7 +248,7 @@ impl Snap {
 
     fn step(&self, right: bool) -> Option<(HWND, RECT)> {
         let h = unsafe { GetForegroundWindow() };
-        if !flags::SNAP.get()
+        if !config::SNAP.get()
             || !can_resize(h)
             || !desk::windows().iter().any(|w| w.hwnd == h.0 as isize)
         {

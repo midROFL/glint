@@ -1,6 +1,6 @@
 // A short, quiet tick, generated in code and played off the UI thread.
 
-use std::path::PathBuf;
+use crate::config;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::OnceLock;
@@ -15,18 +15,13 @@ const rate: u32 = 44_100;
 // slider position as bits; NaN until first loaded
 static LEVEL: AtomicU32 = AtomicU32::new(f32::NAN.to_bits());
 
-fn file() -> Option<PathBuf> {
-    Some(PathBuf::from(std::env::var_os("APPDATA")?).join("Glint").join("tick.txt"))
-}
-
 pub fn level() -> f32 {
     let v = f32::from_bits(LEVEL.load(Ordering::Relaxed));
     if !v.is_nan() {
         return v;
     }
-    let v = file()
-        .and_then(|f| std::fs::read_to_string(f).ok())
-        .and_then(|s| s.trim().parse::<f32>().ok())
+    let v = config::get("tick")
+        .and_then(|s| s.parse::<f32>().ok())
         .filter(|v| v.is_finite())
         .unwrap_or(usual)
         .clamp(0.0, 1.0);
@@ -39,12 +34,7 @@ pub fn set_level(v: f32) {
 }
 
 pub fn save_level() {
-    if let Some(f) = file() {
-        if let Some(d) = f.parent() {
-            let _ = std::fs::create_dir_all(d);
-        }
-        let _ = std::fs::write(f, level().to_string());
-    }
+    config::set("tick", &level().to_string());
 }
 
 fn pcm(volume: f32) -> Vec<i16> {

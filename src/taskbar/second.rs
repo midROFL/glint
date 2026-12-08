@@ -5,7 +5,7 @@ use crate::feed::{self, Snap};
 use crate::render::{hit, pad, BarView, Renderer, Surface};
 use crate::render::{Backdrop, Rc};
 use crate::thumbs::{self, Thumbs};
-use crate::{blit, capture, flags, pins, sound, taskbar};
+use crate::{blit, capture, config, pins, sound, winbar};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicIsize, Ordering};
@@ -145,7 +145,7 @@ impl Bar {
         self.scale = desk::scale_at(self.middle());
         let height = self.px(desk::bar_h);
         // windows only keeps space for its taskbar when auto-hide is off
-        let kept = taskbar::other_rect(&self.mon).filter(|_| !taskbar::auto_hides());
+        let kept = winbar::other_rect(&self.mon).filter(|_| !winbar::auto_hides());
         self.rect = match kept {
             Some(r) => {
                 desk::release(self.hwnd, &mut self.joined);
@@ -469,7 +469,7 @@ impl Bar {
 impl Second {
     fn update(&mut self, news: News) {
         self.news = news;
-        let on = flags::SECOND.get() && self.news.ready;
+        let on = config::SECOND.get() && self.news.ready;
         let wanted = if on { desk::other_monitors() } else { Vec::new() };
         if !self.bars.iter().map(|b| &b.mon).eq(&wanted) {
             let had = !self.bars.is_empty();
@@ -481,7 +481,7 @@ impl Second {
                     SetTimer(Some(self.main), 1, 250, None);
                 } else if had {
                     let _ = KillTimer(Some(self.main), 1);
-                    taskbar::restore_others();
+                    winbar::restore_others();
                 }
             }
         }
@@ -491,7 +491,7 @@ impl Second {
     }
 
     fn check(&mut self) {
-        taskbar::hide_others(); // Explorer sometimes shows them again
+        winbar::hide_others(); // Explorer sometimes shows them again
         for b in &mut self.bars {
             if b.covered() != b.hidden {
                 b.show();
@@ -504,7 +504,7 @@ pub fn stop() {
     with(|s| {
         if !s.bars.is_empty() {
             s.bars.drain(..).for_each(Bar::close);
-            taskbar::restore_others();
+            winbar::restore_others();
         }
     });
 }

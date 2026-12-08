@@ -1,9 +1,9 @@
 // the panel under the clock: a month, a timer and alarms
 
+use crate::config;
 use crate::render::{hit, pad, rc, Backdrop, Rc, Renderer, Surface};
 use crate::{blit, capture, desk, media, sound};
 use std::cell::RefCell;
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -226,10 +226,6 @@ pub const usual: [Alarm; 3] = [
     Alarm { hour: 9, minute: 0, on: false },
 ];
 
-fn file() -> Option<PathBuf> {
-    Some(PathBuf::from(std::env::var_os("APPDATA")?).join("Glint").join("alarms.txt"))
-}
-
 fn parse(text: &str) -> [Alarm; 3] {
     let mut out = usual;
     for (slot, line) in out.iter_mut().zip(text.lines()) {
@@ -249,17 +245,11 @@ fn write(alarms: &[Alarm]) -> String {
 }
 
 fn load() -> [Alarm; 3] {
-    let text = file().and_then(|f| std::fs::read_to_string(f).ok());
-    parse(&text.unwrap_or_default())
+    parse(&config::get("alarms").unwrap_or_default())
 }
 
 fn save(alarms: &[Alarm]) {
-    if let Some(f) = file() {
-        if let Some(d) = f.parent() {
-            let _ = std::fs::create_dir_all(d);
-        }
-        let _ = std::fs::write(f, write(alarms));
-    }
+    config::set("alarms", &write(alarms));
 }
 
 fn ring_sound() {

@@ -23,6 +23,7 @@ use windows::Win32::Networking::WinSock::{AF_INET, AF_INET6};
 use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
 use windows::Win32::System::Com::*;
+use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::System::SystemInformation::*;
 use windows::Win32::System::Threading::GetSystemTimes;
 use windows::Win32::System::IO::DeviceIoControl;
@@ -659,11 +660,46 @@ fn gb(bytes: u64) -> String {
     format!("{:.1} GB", bytes as f64 / (1u64 << 30) as f64)
 }
 
-fn system(last: &mut (u64, u64)) -> Info {
+// how busy the processor was since `last`
+fn cpu(last: &mut (u64, u64)) -> f32 {
     let now = times();
     let (idle, total) = (now.0.saturating_sub(last.0), now.1.saturating_sub(last.1));
     *last = now;
-    let cpu = if total > 0 { 1.0 - idle as f32 / total as f32 } else { 0.0 };
+    if total > 0 {
+        1.0 - idle as f32 / total as f32
+    } else {
+        0.0
+    }
+}
+
+// what the top bar shows, from 0 to 1. The battery is only there on laptops, with
+// whether it's charging
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Meters {
+    pub cpu: f32,
+    pub memory: f32,
+    pub battery: Option<(f32, bool)>,
+}
+
+pub fn meters(last: &mut (u64, u64)) -> Meters {
+    // whole percents, so it only redraws when what it shows changes
+    let round = |v: f32| (v.clamp(0.0, 1.0) * 100.0).round() / 100.0;
+    let mut m =
+        MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+    let memory = match unsafe { GlobalMemoryStatusEx(&mut m) } {
+        Ok(()) if m.ullTotalPhys > 0 => 1.0 - m.ullAvailPhys as f32 / m.ullTotalPhys as f32,
+        _ => 0.0,
+    };
+    let mut p = SYSTEM_POWER_STATUS::default();
+    let known = unsafe { GetSystemPowerStatus(&mut p).is_ok() };
+    // 128 means there's no battery, and 255 that it isn't known
+    let battery = (known && p.BatteryFlag & 128 == 0 && p.BatteryLifePercent <= 100)
+        .then(|| (p.BatteryLifePercent as f32 / 100.0, p.ACLineStatus == 1));
+    Meters { cpu: round(cpu(last)), memory: round(memory), battery }
+}
+
+fn system(last: &mut (u64, u64)) -> Info {
+    let cpu = cpu(last);
     let bar = |glyph, title: &str, detail: String, v: f32| {
         let mut i = Item::new(glyph, title, detail);
         i.value = Some(v.clamp(0.0, 1.0));
@@ -809,6 +845,16 @@ pub fn watch(tx: Sender<Feed>, target: isize) -> Sender<Ask> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn meters_read_this_pc() {
+        let mut last = times();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let m = meters(&mut last);
+        assert!((0.0..=1.0).contains(&m.cpu));
+        assert!(m.memory > 0.0 && m.memory < 1.0);
+        assert!(m.battery.is_none_or(|b| (0.0..=1.0).contains(&b.0)));
+    }
 
     #[test]
     fn reads_tcp_rows() {

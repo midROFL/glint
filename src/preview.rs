@@ -260,6 +260,7 @@ pub fn desktop(dir: &str) -> Result<()> {
             downloading: Some(0.37),
             fresh: quiet,
             settings_open: false,
+            meters: Some(links::Meters { cpu: 0.12, memory: 0.48, battery: Some((0.87, false)) }),
         };
         r.draw_top(&s, k, Some(&b), &l3, &top)?;
         write_bmp(&format!("{dir}/{name}.bmp"), &s, &px, w, h)?;
@@ -290,11 +291,25 @@ pub fn desktop(dir: &str) -> Result<()> {
             Some(true),
             Some(true),
             Some(true),
+            Some(false),
+            Some(true),
+            Some(true),
+            Some(true),
+            Some(true),
         ],
     };
-    let s = size((crate::updates::ask_w + pad * 2.0, crate::updates::ask_h + pad * 2.0))?;
-    r.draw_ask(&s, k, Some(&b), "Version 1.7 is out. You have 1.6.0.", Some(true))?;
+    use crate::ask::{ask_h, ask_w, Question};
+    let s = size((ask_w + pad * 2.0, ask_h + pad * 2.0))?;
+    let update = Question::Update { tag: "1.7".into(), link: String::new() };
+    r.draw_ask(&s, k, Some(&b), &update, Some(true))?;
     write_bmp(&format!("{dir}/update.bmp"), &s, &px, w, h)?;
+    let body = "Using 34% of the processor for 2 minutes".into();
+    let hog = Question::Hog { pid: 0, name: "miner.exe".into(), glyph: "\u{E950}", body };
+    r.draw_ask(&s, k, Some(&b), &hog, None)?;
+    write_bmp(&format!("{dir}/hog.bmp"), &s, &px, w, h)?;
+    let frozen = Question::Frozen { pid: 0, name: "Discord.exe".into() };
+    r.draw_ask(&s, k, Some(&b), &frozen, Some(false))?;
+    write_bmp(&format!("{dir}/frozen.bmp"), &s, &px, w, h)?;
     for page in [links::Page::Main, links::Page::Options, links::Page::Look] {
         let s = size(desk::settings_size())?;
         r.draw_settings(&s, k, Some(&b), page, &sample, Some(desk::Hit::Flip(1)))?;

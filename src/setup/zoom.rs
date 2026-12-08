@@ -1,6 +1,6 @@
 // the size of the whole interface, on top of the Windows display scale
 
-use std::path::PathBuf;
+use crate::config;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 pub const min: f32 = 0.70;
@@ -8,10 +8,6 @@ pub const max: f32 = 1.60;
 const step: f32 = 0.05;
 // as bits; NaN until first loaded
 static ZOOM: AtomicU32 = AtomicU32::new(f32::NAN.to_bits());
-
-fn file() -> Option<PathBuf> {
-    Some(PathBuf::from(std::env::var_os("APPDATA")?).join("Glint").join("scale.txt"))
-}
 
 fn snap(v: f32) -> f32 {
     if !v.is_finite() {
@@ -25,8 +21,7 @@ pub fn get() -> f32 {
     if !v.is_nan() {
         return v;
     }
-    let saved =
-        file().and_then(|f| std::fs::read_to_string(f).ok()).and_then(|s| s.trim().parse().ok());
+    let saved = config::get("scale").and_then(|s| s.parse().ok());
     let v = snap(saved.unwrap_or(1.0));
     ZOOM.store(v.to_bits(), Ordering::Relaxed);
     v
@@ -35,12 +30,7 @@ pub fn get() -> f32 {
 pub fn set(v: f32, most: f32) {
     let v = snap(v).min(most.max(min));
     ZOOM.store(v.to_bits(), Ordering::Relaxed);
-    if let Some(f) = file() {
-        if let Some(d) = f.parent() {
-            let _ = std::fs::create_dir_all(d);
-        }
-        let _ = std::fs::write(f, v.to_string());
-    }
+    config::set("scale", &v.to_string());
 }
 
 // slider position for a size, and back (in steps of 5%)
