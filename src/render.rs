@@ -4,12 +4,12 @@ use crate::calendar::{self, Spot};
 use crate::color::{accent, accent_or, tint_icon, tinted};
 use crate::commands;
 use crate::desk::{
-    art_rect, back_rect, box_cell, box_size, box_tip, card_rect, card_size, chevron_rect,
-    clear_rect, collar, flip_rect, flips, graph_rect, item_rect, items_visible, max_rows,
-    max_toasts, media_button, more_rect, note_rect, output_rect, panel_h, panel_size, pearl_head,
-    pearl_window, pearl_x, power_rect, powers, row_button, row_rect, seek_rect, settings_size,
-    slider_icon, slider_row, slider_track, sliders, themes_rect, toast_rect, toast_size, tool_rect,
-    tools, BarLayout, Hit, TopLayout,
+    art_rect, back_rect, box_cell, box_size, box_tip, card_rect, card_size, check_rect,
+    chevron_rect, clear_rect, collar, flip_rect, flips, graph_rect, groups, heading_rect,
+    item_rect, items_visible, max_rows, max_toasts, media_button, more_rect, note_rect,
+    output_rect, panel_h, panel_size, pearl_head, pearl_window, pearl_x, power_rect, powers,
+    row_button, row_rect, seek_rect, settings_size, slider_icon, slider_row, slider_track, sliders,
+    themes_rect, toast_rect, toast_size, tool_rect, tools, BarLayout, Hit, TopLayout,
 };
 use crate::downloads::{self, Download, State};
 use crate::feed::{Note, Snap};
@@ -1244,6 +1244,21 @@ impl Renderer {
                 r.text(&pct, &r.label, spot, 0xFFFFFF, 0.85)?;
             }
 
+            for (g, &(name, _)) in groups(page).iter().enumerate() {
+                r.text(name, &r.label_left, heading_rect(page, g), 0xFFFFFF, 0.6)?;
+            }
+            if page == Page::Options {
+                let c = check_rect();
+                r.fill_grad(c, 6.0, &[(0.0, 0x000000, 0.26), (1.0, 0x000000, 0.16)])?;
+                if hover == Some(Hit::CheckNow) {
+                    r.hover_light(c, 0.45)?;
+                }
+                r.text("\u{E895}", &r.glyph, rc(c.left + 4.0, c.top, 26.0, 33.0), 0xFFFFFF, 0.9)?;
+                let words = rc(c.left + 34.0, c.top, c.right - c.left - 40.0, 33.0);
+                r.text("Check now", &r.clock, words, 0xFFFFFF, 0.9)?;
+            }
+            // the main page's switches have more room for their names
+            let font = if page == Page::Main { &r.search } else { &r.clock };
             for &i in flips(page) {
                 let (glyph, label) = toggle_look[i];
                 let c = flip_rect(i);
@@ -1262,7 +1277,7 @@ impl Renderer {
                 r.text(glyph, &r.glyph, rc(c.left + 4.0, c.top, 26.0, 33.0), 0xFFFFFF, a)?;
                 r.text(
                     label,
-                    &r.search,
+                    font,
                     rc(c.left + 34.0, c.top, c.right - c.left - 52.0, 33.0),
                     0xFFFFFF,
                     a,

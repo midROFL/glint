@@ -73,6 +73,7 @@ pub enum Hit {
     Flip(usize),
     Power(usize),
     More,
+    CheckNow,
     Goto(Page),
     Back,
     Item(usize),
@@ -247,7 +248,7 @@ pub fn pearl_window(l: &BarLayout) -> ((f32, f32), (f32, f32)) {
 const set_w: f32 = 296.0;
 pub const powers: [&str; 4] = ["Lock", "Sleep", "Restart", "Shut down"];
 
-const page_h: f32 = 522.0;
+const page_h: f32 = 490.0;
 
 // The window is always this size. Shorter pages leave the rest see-through.
 pub fn settings_size() -> (f32, f32) {
@@ -257,7 +258,7 @@ pub fn settings_size() -> (f32, f32) {
 pub fn panel_h(page: Page) -> f32 {
     match page {
         Page::Main => power_rect(0).bottom + 8.0 - pad,
-        Page::Options => flip_rect(HIDDEN).bottom + 8.0 - pad,
+        Page::Options => group_tops(Page::Options).last().unwrap_or(&0.0) + 2.0 - pad,
         Page::Look => themes_rect().bottom + 8.0 - pad,
         _ => page_h,
     }
@@ -274,9 +275,45 @@ pub fn sliders(page: Page) -> &'static [usize] {
 pub fn flips(page: Page) -> &'static [usize] {
     match page {
         Page::Main => &[WIFI, BLUETOOTH, MIC, GAME],
-        Page::Look => &[START, WALL, SECOND, POPUP, MONO, CLOCK, WEATHER, MUSIC],
+        Page::Look => &[START, SECOND, POPUP, WALL, MONO, CLOCK, WEATHER, MUSIC],
         _ => &[AUTOSTART, UPDATES, SWITCHER, SNAP, CLIPS, TINT, DARK, ACCEL, EXTENSIONS, HIDDEN],
     }
+}
+
+pub fn groups(page: Page) -> &'static [(&'static str, usize)] {
+    match page {
+        Page::Look => &[("Taskbar", 3), ("Color", 2), ("Desktop widgets", 3)],
+        Page::Options => &[("Startup", 2), ("Extras", 4), ("Windows", 4)],
+        _ => &[],
+    }
+}
+
+const tile_w: f32 = (set_w - 22.0) / 2.0;
+
+fn tile(n: usize, top: f32) -> Rc {
+    rc(pad + 8.0 + (n % 2) as f32 * (tile_w + 6.0), top + (n / 2) as f32 * 39.0, tile_w, 33.0)
+}
+
+// where each heading starts, and last, where the switches end
+fn group_tops(page: Page) -> Vec<f32> {
+    let above = if page == Page::Look { BLUR } else { TICK };
+    let mut y = slider_row(above) + 40.0;
+    let mut tops = vec![y];
+    for (g, &(_, n)) in groups(page).iter().enumerate() {
+        // Check now sits after the update switch
+        let n = if page == Page::Options && g == 0 { n + 1 } else { n };
+        y += 22.0 + n.div_ceil(2) as f32 * 39.0;
+        tops.push(y);
+    }
+    tops
+}
+
+pub fn heading_rect(page: Page, g: usize) -> Rc {
+    rc(pad + 12.0, group_tops(page)[g], set_w - 24.0, 18.0)
+}
+
+pub fn check_rect() -> Rc {
+    tile(groups(Page::Options)[0].1, group_tops(Page::Options)[0] + 22.0)
 }
 
 pub fn more_rect() -> Rc {
@@ -306,18 +343,23 @@ pub fn slider_track(i: usize) -> Rc {
 
 pub fn flip_rect(i: usize) -> Rc {
     if let Some(n) = flips(Page::Main).iter().position(|&f| f == i) {
-        let w = (set_w - 22.0) / 2.0;
-        let y = slider_row(BRIGHTNESS) + 40.0 + (n / 2) as f32 * 39.0;
-        return rc(pad + 8.0 + (n % 2) as f32 * (w + 6.0), y, w, 33.0);
+        return tile(n, slider_row(BRIGHTNESS) + 40.0);
     }
-    let (above, page) =
-        if flips(Page::Look).contains(&i) { (BLUR, Page::Look) } else { (TICK, Page::Options) };
-    let n = flips(page).iter().position(|&f| f == i).unwrap_or(0);
-    rc(pad + 8.0, slider_row(above) + 42.0 + n as f32 * 36.0, set_w - 16.0, 33.0)
+    let page = if flips(Page::Look).contains(&i) { Page::Look } else { Page::Options };
+    let mut n = flips(page).iter().position(|&f| f == i).unwrap_or(0);
+    let tops = group_tops(page);
+    for (g, &(_, count)) in groups(page).iter().enumerate() {
+        if n < count {
+            return tile(n, tops[g] + 22.0);
+        }
+        n -= count;
+    }
+    rc(0.0, 0.0, 0.0, 0.0)
 }
 
 pub fn themes_rect() -> Rc {
-    rc(pad + 8.0, flip_rect(MUSIC).bottom + 10.0, set_w - 16.0, 33.0)
+    let end = group_tops(Page::Look).last().copied().unwrap_or(0.0);
+    rc(pad + 8.0, end + 4.0, set_w - 16.0, 33.0)
 }
 
 // the part of the Wi-Fi and Bluetooth switches that opens their page
@@ -1795,6 +1837,9 @@ impl Desk {
                     return Some(Hit::Power(i));
                 }
             }
+            if self.page == Page::Options && hit(&check_rect(), x, y) {
+                return Some(Hit::CheckNow);
+            }
             flips(self.page)
                 .iter()
                 .find(|&&i| s.toggles[i].is_some() && hit(&flip_rect(i), x, y))
@@ -1943,6 +1988,10 @@ impl Desk {
             }
             Hit::Power(i) => Some(Act::Power(i)),
             Hit::More => Some(Act::Uri(self.page.uri())),
+            Hit::CheckNow => {
+                crate::updates::check_now();
+                None
+            }
             Hit::Goto(page) => {
                 self.go(page);
                 None
@@ -3005,6 +3054,10 @@ mod tests {
                 all.push(themes_rect());
             }
             all.extend(flips(page).iter().map(|&i| flip_rect(i)));
+            all.extend((0..groups(page).len()).map(|g| heading_rect(page, g)));
+            if page == Page::Options {
+                all.push(check_rect());
+            }
             if page == Page::Main {
                 all.push(output_rect());
                 all.extend((0..powers.len()).map(power_rect));
