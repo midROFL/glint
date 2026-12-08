@@ -190,7 +190,7 @@ fn brightness_range(h: HANDLE) -> Option<(u32, u32, u32)> {
     (ok != 0 && hi > lo).then_some((lo, now, hi))
 }
 
-fn brightness() -> Option<f32> {
+pub fn brightness() -> Option<f32> {
     with_monitor(|h| {
         brightness_range(h).map(|(lo, now, hi)| (now.saturating_sub(lo)) as f32 / (hi - lo) as f32)
     })

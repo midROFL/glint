@@ -1,8 +1,10 @@
 // What shows when the volume keys are pressed. The keyboard hook keeps those keys from
 // Windows, so its own popup stays away. Ctrl and the volume keys change the brightness.
+// Some keyboards, knobs and headsets go around the hook though, so when Windows' popup
+// shows up anyway it gets hidden and this one shows instead.
 
 use crate::render::{pad, Backdrop, Renderer, Surface};
-use crate::{anim, blit, capture, desk, links, settings};
+use crate::{anim, blit, capture, config, desk, links, settings};
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -10,6 +12,8 @@ use std::time::Instant;
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Com::*;
+use windows::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -17,6 +21,8 @@ pub enum Key {
     Mute,
     Volume(f32),
     Brightness(f32),
+    // Windows' own popup tried to show
+    Shown,
 }
 
 // what a key did
@@ -64,6 +70,7 @@ pub fn press(key: Key) {
         Key::Mute => (0, 0.0),
         Key::Volume(by) => (1, by),
         Key::Brightness(by) => (2, by),
+        Key::Shown => (3, 0.0),
     };
     let h = HWND(WINDOW.load(Ordering::Relaxed) as *mut _);
     unsafe {
@@ -71,13 +78,16 @@ pub fn press(key: Key) {
     }
 }
 
-fn act(keys: &[Key]) -> Level {
+// `last` is the volume from last time. If Windows' popup shows and it hasn't changed,
+// it was probably for brightness
+fn act(keys: &[Key], last: &mut (Option<f32>, bool)) -> Level {
     let (mut volume, mut brightness, mut mute) = (0.0, None, false);
     for k in keys {
         match k {
             Key::Mute => mute = !mute,
             Key::Volume(by) => volume += by,
             Key::Brightness(by) => *brightness.get_or_insert(0.0) += by,
+            Key::Shown => {}
         }
     }
     if mute {
@@ -90,7 +100,15 @@ fn act(keys: &[Key]) -> Level {
         let value = settings::nudge_brightness(by);
         return Level { glyph: "\u{E706}", name: "Brightness".into(), value, muted: false };
     }
-    let (value, muted) = settings::volume();
+    let before = *last;
+    *last = settings::volume();
+    let (value, muted) = *last;
+    if keys.iter().all(|k| *k == Key::Shown) && *last == before {
+        if let Some(value) = settings::brightness() {
+            let name = "Brightness".into();
+            return Level { glyph: "\u{E706}", name, value: Some(value), muted: false };
+        }
+    }
     let name = links::output_name().unwrap_or("No sound output".into());
     Level { glyph: if muted { "\u{E74F}" } else { "\u{E767}" }, name, value, muted }
 }
@@ -99,10 +117,11 @@ fn work(keys: Receiver<Key>, levels: Sender<Level>, target: isize) {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
+    let mut last = settings::volume();
     while let Ok(first) = keys.recv() {
         // a held key comes faster than some monitors can follow
         let all: Vec<Key> = std::iter::once(first).chain(keys.try_iter()).collect();
-        if levels.send(act(&all)).is_err() {
+        if levels.send(act(&all, &mut last)).is_err() {
             return;
         }
         unsafe {
@@ -184,7 +203,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let key = match wp.0 {
                 0 => Key::Mute,
                 1 => Key::Volume(by),
-                _ => Key::Brightness(by),
+                2 => Key::Brightness(by),
+                _ => Key::Shown,
             };
             with(|p| p.keys.send(key));
         }
@@ -200,6 +220,42 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         _ => return DefWindowProcW(hwnd, msg, wp, lp),
     }
     LRESULT(0)
+}
+
+// Windows' volume popup is a small strip near the bottom middle of a screen. Alt+Tab
+// and Snap layouts use the same window class, so size and spot tell them apart
+fn is_windows_popup(h: HWND) -> bool {
+    let mut name = [0u16; 64];
+    let n = unsafe { GetClassNameW(h, &mut name) } as usize;
+    if String::from_utf16_lossy(&name[..n]) != "XamlExplorerHostIslandWindow" {
+        return false;
+    }
+    let mut r = RECT::default();
+    unsafe {
+        let _ = GetWindowRect(h, &mut r);
+    }
+    let mon =
+        desk::monitor(POINT { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 }).rcMonitor;
+    let scale = unsafe { GetDpiForWindow(h) } as f32 / 96.0;
+    let off_middle = (r.left + r.right) - (mon.left + mon.right);
+    off_middle.abs() <= 4
+        && ((r.bottom - r.top) as f32) <= 100.0 * scale
+        && r.top > (mon.top + mon.bottom) / 2
+}
+
+unsafe extern "system" fn on_show(
+    _: HWINEVENTHOOK,
+    _: u32,
+    h: HWND,
+    object: i32,
+    _: i32,
+    _: u32,
+    _: u32,
+) {
+    if object == OBJID_WINDOW.0 && config::POPUP.get() && is_windows_popup(h) {
+        let _ = ShowWindow(h, SW_HIDE);
+        press(Key::Shown);
+    }
 }
 
 pub fn start(instance: HINSTANCE) -> Result<()> {
@@ -243,6 +299,15 @@ pub fn start(instance: HINSTANCE) -> Result<()> {
         };
         POPUP.with(|p| *p.borrow_mut() = Some(popup));
         WINDOW.store(target, Ordering::Relaxed);
+        SetWinEventHook(
+            EVENT_OBJECT_SHOW,
+            EVENT_OBJECT_SHOW,
+            None,
+            Some(on_show),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT,
+        );
     }
     Ok(())
 }
