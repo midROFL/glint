@@ -73,3 +73,7 @@ A debug build can draw the interface to image files. The folder has to exist alr
 ```
 cargo run -- --preview-desk <folder>
 ```
+
+## License
+
+GPL-3.0. You can use, change and share Glint, as long as anything you share based on it stays open under the same license. See [LICENSE](LICENSE).
