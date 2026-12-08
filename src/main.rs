@@ -39,6 +39,7 @@ mod theme;
 mod thumbs;
 mod tint;
 mod tray;
+mod updates;
 mod weather;
 mod web;
 mod widgets;
@@ -1063,7 +1064,7 @@ fn main() -> Result<()> {
         }
 
         // one copy at a time; a second launch just opens the first
-        let _mutex = CreateMutexW(None, false, w!("GlintLauncherSingleInstance"))?;
+        let mutex = CreateMutexW(None, false, w!("GlintLauncherSingleInstance"))?;
         if GetLastError() == ERROR_ALREADY_EXISTS {
             if let Ok(h) = FindWindowW(cls, None) {
                 let _ = PostMessageW(Some(h), WM_TOGGLE, WPARAM(0), LPARAM(0));
@@ -1119,8 +1120,17 @@ fn main() -> Result<()> {
         widgets::start(instance)?;
         guide::start(instance)?;
         firefox::register();
+        updates::start(instance)?;
         pump();
         hook::remove();
+        if updates::restarting() {
+            // let go first, or the new one would think Glint is already running
+            let _ = CloseHandle(mutex);
+            if let Some(exe) = install::installed() {
+                let args = args.iter().skip(1).filter(|a| *a != autostart::turn_on);
+                let _ = std::process::Command::new(exe).args(args).spawn();
+            }
+        }
     }
     Ok(())
 }

@@ -25,6 +25,15 @@ fn shortcut() -> Option<PathBuf> {
     Some(files::folder(&FOLDERID_Programs)?.join("Glint.lnk"))
 }
 
+// the copy that updates itself
+pub fn installed() -> Option<PathBuf> {
+    Some(home()?.join("glint.exe"))
+}
+
+pub fn list_version(v: &str) {
+    set_text(w!("DisplayVersion"), v);
+}
+
 pub fn is_setup() -> bool {
     let exe = std::env::current_exe().ok();
     exe.and_then(|e| Some(is_setup_name(&e.file_stem()?.to_string_lossy()))).unwrap_or(false)

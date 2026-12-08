@@ -22,6 +22,7 @@ pub static CLOCK: Flag = Flag::new("widget-clock", false);
 pub static WEATHER: Flag = Flag::new("widget-weather", false);
 pub static MUSIC: Flag = Flag::new("widget-music", false);
 pub static START: Flag = Flag::new("start-menu", false);
+pub static UPDATES: Flag = Flag::new("updates", true);
 pub static WALL: Flag = Flag::new("wallpaper-color", true);
 
 impl Flag {

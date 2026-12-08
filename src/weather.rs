@@ -78,7 +78,8 @@ impl Drop for Net {
     }
 }
 
-fn get(host: &str, path: &str) -> Result<JsonObject> {
+// also how updates are fetched
+pub fn download(host: &str, path: &str) -> Result<Vec<u8>> {
     let (host, path) = (HSTRING::from(host), HSTRING::from(path));
     let none = PCWSTR::null();
     let mut body = Vec::new();
@@ -108,6 +109,11 @@ fn get(host: &str, path: &str) -> Result<JsonObject> {
             body.extend_from_slice(&part[..n as usize]);
         }
     }
+    Ok(body)
+}
+
+fn get(host: &str, path: &str) -> Result<JsonObject> {
+    let body = download(host, path)?;
     // an error page isn't JSON, so it fails here
     JsonObject::Parse(&HSTRING::from(String::from_utf8_lossy(&body).as_ref()))
 }

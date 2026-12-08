@@ -23,6 +23,8 @@ Download `glint.exe` from [Releases](https://github.com/midROFL/glint/releases) 
 
 Windows may warn that it doesn't know the app, since it isn't signed.
 
+It checks for a new release every hour and updates itself. Turn that off in Settings, Options, or type "check for updates" in the launcher to check now.
+
 ## Build
 
 You need Rust and the Visual Studio C++ build tools.

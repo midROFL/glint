@@ -23,6 +23,7 @@ use crate::settings::{self, slider_glyphs, slider_names, toggle_look};
 use crate::theme;
 use crate::thumbs::{self, Thumbs};
 use crate::tray::TrayIcon;
+use crate::updates;
 use crate::widgets::{Look, Time};
 use crate::zoom;
 use std::collections::HashMap;
@@ -1876,6 +1877,27 @@ impl Renderer {
             r.text(text, &r.title, rc(x, panel.top + 8.0, w - 60.0, 17.0), 0xFFFFFF, 1.0)?;
             let hint = rc(x, panel.top + 25.0, w - 60.0, 17.0);
             r.text("Click to stop", &r.label_left, hint, 0xFFFFFF, 0.7)
+        })
+    }
+
+    pub fn draw_ask(
+        &mut self,
+        s: &Surface,
+        scale: f32,
+        back: Option<&Backdrop>,
+        body: &str,
+        hover: Option<bool>,
+    ) -> Result<()> {
+        self.frame(s, scale, |r| {
+            let (w, h) = (updates::ask_w, updates::ask_h);
+            r.glass(rc(pad, pad, w, h), 9.0, back, (w + pad * 2.0, h + pad * 2.0))?;
+            let glyph = rc(pad + 12.0, pad + 10.0, 30.0, 30.0);
+            r.text("\u{E895}", &r.big_glyph, glyph, 0xFFFFFF, 1.0)?;
+            let title = "Want to update Glint now?";
+            r.text(title, &r.title, rc(pad + 52.0, pad + 9.0, w - 64.0, 16.0), 0xFFFFFF, 1.0)?;
+            r.text(body, &r.body, rc(pad + 52.0, pad + 27.0, w - 64.0, 16.0), 0xFFFFFF, 0.85)?;
+            r.button(updates::yes_rect(), "Yes", &r.label, hover == Some(true))?;
+            r.button(updates::no_rect(), "No", &r.label, hover == Some(false))
         })
     }
 

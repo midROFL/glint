@@ -8,7 +8,7 @@ use crate::render::*;
 use crate::settings::{
     self, Cmd, ACCEL, AUTOSTART, BLUETOOTH, BLUR, BRIGHTNESS, CLIPS, CLOCK, DARK, EXTENSIONS, GAME,
     GLASS, HIDDEN, MIC, MONO, MUSIC, POPUP, ROUND, SCALE, SECOND, SNAP, START, SWITCHER, TICK,
-    TINT, VOLUME, WALL, WEATHER, WIFI,
+    TINT, UPDATES, VOLUME, WALL, WEATHER, WIFI,
 };
 use crate::thumbs::{self, Thumbs};
 use crate::tray::{self, TrayIcon};
@@ -275,7 +275,7 @@ pub fn flips(page: Page) -> &'static [usize] {
     match page {
         Page::Main => &[WIFI, BLUETOOTH, MIC, GAME],
         Page::Look => &[START, WALL, SECOND, POPUP, MONO, CLOCK, WEATHER, MUSIC],
-        _ => &[AUTOSTART, SWITCHER, SNAP, CLIPS, TINT, DARK, ACCEL, EXTENSIONS, HIDDEN],
+        _ => &[AUTOSTART, UPDATES, SWITCHER, SNAP, CLIPS, TINT, DARK, ACCEL, EXTENSIONS, HIDDEN],
     }
 }
 
@@ -1923,6 +1923,10 @@ impl Desk {
                 }
                 if i == START {
                     flags::START.set(on);
+                    return None;
+                }
+                if i == UPDATES {
+                    flags::UPDATES.set(on);
                     return None;
                 }
                 if i >= CLOCK {
