@@ -59,7 +59,7 @@ impl Download {
     }
 }
 
-fn size(bytes: f64) -> String {
+pub fn size(bytes: f64) -> String {
     let units = ["B", "KB", "MB", "GB"];
     let mut v = bytes;
     let mut i = 0;

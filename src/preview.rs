@@ -113,7 +113,11 @@ pub fn desktop(dir: &str) -> Result<()> {
     }
     let k = 2.0;
     let size = |(a, b): (f32, f32)| Surface::new((a * k) as i32, (b * k) as i32);
-    let l = desk::BarLayout { w: 900.0, h: 30.0 };
+    let tail = desk::Tail { drawer: true, desktops: Some(3), net: true, corner: true };
+    let l = desk::BarLayout { w: 900.0, h: 30.0, tail };
+    let shelf: Vec<_> = [r"C:\Windows\notepad.exe", r"C:\Windows\regedit.exe"]
+        .map(|p| (p.to_string(), apps::icon_for(p)))
+        .into();
     let clock = desk::clock_text();
     let slots = HashMap::new();
     let pinned = pins::read();
@@ -144,15 +148,22 @@ pub fn desktop(dir: &str) -> Result<()> {
         progress: &progress,
         sounds: &sounds,
         say: None,
+        shelf: &shelf,
+        drawer_open: true,
+        desktop: 1,
+        net: (1.4e6, 52e3),
     };
     r.draw_bar(&s, k, Some(&b), &l, &v)?;
     write_bmp(&format!("{dir}/bar.bmp"), &s, &px, w, h)?;
     let strip = RECT { top: mon.bottom - 34, ..mon };
     let real = picture.as_ref().map(|p| desk::slice(p, &mon, &strip));
-    let l2 = desk::BarLayout { w: (mon.right - mon.left) as f32, h: 34.0 };
+    let l2 = desk::BarLayout { w: (mon.right - mon.left) as f32, h: 34.0, tail };
     let s = Surface::new(mon.right - mon.left, 34)?;
     r.draw_bar(&s, 1.0, real.as_ref(), &l2, &v)?;
     write_bmp(&format!("{dir}/bar2.bmp"), &s, &px, w, h)?;
+    let s = size(desk::drawer_size(shelf.len()))?;
+    r.draw_drawer(&s, k, Some(&b), &shelf, Some(desk::Hit::Shelf(1)))?;
+    write_bmp(&format!("{dir}/drawer.bmp"), &s, &px, w, h)?;
     for (name, n) in [("thumbs", 3), ("thumbs_one", 1)] {
         let mut wins: Vec<feed::Win> = snap.wins.iter().take(n).cloned().collect();
         wins[n - 1].minimized = true;
@@ -265,6 +276,9 @@ pub fn desktop(dir: &str) -> Result<()> {
         r.draw_top(&s, k, Some(&b), &l3, &top)?;
         write_bmp(&format!("{dir}/{name}.bmp"), &s, &px, w, h)?;
     }
+    let s = size((l3.w, l3.h))?;
+    r.draw_top_simple(&s, k, Some(&b), &l3, &clock)?;
+    write_bmp(&format!("{dir}/top_second.bmp"), &s, &px, w, h)?;
     let sample = settings::State {
         sliders: [0.62, 0.8, 0.4, zoom::to_slider(1.0), 0.5, 0.5, 0.5].map(Some),
         muted: false,
@@ -296,6 +310,9 @@ pub fn desktop(dir: &str) -> Result<()> {
             Some(true),
             Some(true),
             Some(true),
+            Some(true),
+            Some(true),
+            Some(true),
         ],
     };
     use crate::ask::{ask_h, ask_w, Question};
@@ -318,7 +335,7 @@ pub fn desktop(dir: &str) -> Result<()> {
     for (name, hover, height) in
         [("pearl", false, 34.0), ("pearl_hover", true, 34.0), ("pearl_tall", false, 48.0)]
     {
-        let l = desk::BarLayout { w: 420.0, h: height };
+        let l = desk::BarLayout { w: 420.0, h: height, tail: Default::default() };
         let bar = size((l.w, l.h))?;
         r.draw_bar(
             &bar,
@@ -336,6 +353,10 @@ pub fn desktop(dir: &str) -> Result<()> {
                 progress: &HashMap::new(),
                 sounds: &[],
                 say: None,
+                shelf: &[],
+                drawer_open: false,
+                desktop: 0,
+                net: (0.0, 0.0),
             },
         )?;
         let pearl = size(desk::pearl_window(&l).0)?;

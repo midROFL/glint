@@ -526,6 +526,11 @@ fn adapter() -> Option<(String, u64, u64, u64)> {
     }
 }
 
+// bytes in and out so far
+pub fn traffic() -> Option<(u64, u64)> {
+    adapter().map(|a| (a.2, a.3))
+}
+
 pub fn rate(bits: f32) -> String {
     match bits {
         b if b >= 1e9 => format!("{:.1} Gbps", b / 1e9),

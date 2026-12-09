@@ -1,6 +1,7 @@
-// a taskbar on each of the other monitors, with only the windows that are there
+// a taskbar on each of the other monitors with only the windows that are there, plus a
+// plain top bar with the time
 
-use crate::desk::{self, Act, AppInfo, BarLayout, Hit, News};
+use crate::desk::{self, Act, AppInfo, BarLayout, Hit, News, TopLayout};
 use crate::feed::{self, Snap};
 use crate::render::{hit, pad, BarView, Renderer, Surface};
 use crate::render::{Backdrop, Rc};
@@ -32,6 +33,11 @@ struct Bar {
     renderer: Renderer,
     rect: RECT,
     joined: bool,
+    top: HWND,
+    top_rect: RECT,
+    top_joined: bool,
+    top_back: Option<Backdrop>,
+    clock: (String, String),
     scale: f32,
     back: Option<Backdrop>,
     snap: Snap,
@@ -64,7 +70,7 @@ fn with<R>(f: impl FnOnce(&mut Second) -> R) -> Option<R> {
 
 fn with_bar<R>(hwnd: HWND, f: impl FnOnce(&mut Bar, &News) -> R) -> Option<R> {
     with(|s| {
-        let b = s.bars.iter_mut().find(|b| [b.hwnd, b.pearl, b.peeks].contains(&hwnd))?;
+        let b = s.bars.iter_mut().find(|b| [b.hwnd, b.pearl, b.peeks, b.top].contains(&hwnd))?;
         Some(f(b, &s.news))
     })
     .flatten()
@@ -107,6 +113,11 @@ impl Bar {
             renderer: Renderer::new()?,
             rect: RECT::default(),
             joined: false,
+            top: make(w!("Glint top bar"), None)?,
+            top_rect: RECT::default(),
+            top_joined: false,
+            top_back: None,
+            clock: desk::clock_text(),
             scale: 1.0,
             back: None,
             snap: Snap::default(),
@@ -125,8 +136,9 @@ impl Bar {
 
     fn close(mut self) {
         desk::release(self.hwnd, &mut self.joined);
+        desk::release(self.top, &mut self.top_joined);
         unsafe {
-            for h in [self.peeks, self.pearl, self.hwnd] {
+            for h in [self.peeks, self.pearl, self.hwnd, self.top] {
                 let _ = DestroyWindow(h);
             }
         }
@@ -143,6 +155,9 @@ impl Bar {
 
     fn place(&mut self) {
         self.scale = desk::scale_at(self.middle());
+        let (old, top_px) = (self.top_rect, self.px(desk::top_h));
+        self.top_rect =
+            desk::reserve(self.top, ABE_TOP, top_px, &self.mon, &mut self.top_joined, old);
         let height = self.px(desk::bar_h);
         // windows only keeps space for its taskbar when auto-hide is off
         let kept = winbar::other_rect(&self.mon).filter(|_| !winbar::auto_hides());
@@ -163,6 +178,7 @@ impl Bar {
         BarLayout {
             w: (r.right - r.left) as f32 / self.scale,
             h: (r.bottom - r.top) as f32 / self.scale,
+            tail: Default::default(),
         }
     }
 
@@ -192,6 +208,7 @@ impl Bar {
             self.place();
         }
         self.back = desk::backdrop(&self.rect);
+        self.top_back = desk::backdrop(&self.top_rect);
         self.show();
         self.draw(news);
     }
@@ -199,7 +216,7 @@ impl Bar {
     fn show(&mut self) {
         self.hidden = self.covered();
         unsafe {
-            for h in [self.hwnd, self.pearl] {
+            for h in [self.hwnd, self.pearl, self.top] {
                 let cmd = if self.hidden { SW_HIDE } else { SW_SHOWNOACTIVATE };
                 let _ = ShowWindow(h, cmd);
                 if !self.hidden {
@@ -228,11 +245,16 @@ impl Bar {
                 progress: &news.progress,
                 sounds: &news.sounds,
                 say: None,
+                shelf: &[],
+                drawer_open: false,
+                desktop: 0,
+                net: (0.0, 0.0),
             };
             if self.renderer.draw_bar(&s, self.scale, self.back.as_ref(), &l, &v).is_ok() {
                 blit(self.hwnd, POINT { x: self.rect.left, y: self.rect.top }, &s, 255);
             }
         }
+        self.draw_top();
         let (size, _) = desk::pearl_window(&l);
         if let Ok(s) = Surface::new(self.px(size.0), self.px(size.1)) {
             let at =
@@ -244,7 +266,23 @@ impl Bar {
         }
     }
 
+    fn draw_top(&mut self) {
+        let r = self.top_rect;
+        let l = TopLayout {
+            w: (r.right - r.left) as f32 / self.scale,
+            h: (r.bottom - r.top) as f32 / self.scale,
+        };
+        let Ok(s) = Surface::new(r.right - r.left, r.bottom - r.top) else { return };
+        let back = self.top_back.as_ref();
+        if self.renderer.draw_top_simple(&s, self.scale, back, &l, &self.clock).is_ok() {
+            blit(self.top, POINT { x: r.left, y: r.top }, &s, 255);
+        }
+    }
+
     fn at(&self, hwnd: HWND, x: f32, y: f32) -> Option<Hit> {
+        if hwnd == self.top {
+            return None;
+        }
         if hwnd == self.hwnd {
             return self.layout().hit(self.ids().len(), x, y);
         }
@@ -492,9 +530,14 @@ impl Second {
 
     fn check(&mut self) {
         winbar::hide_others(); // Explorer sometimes shows them again
+        let clock = desk::clock_text();
         for b in &mut self.bars {
             if b.covered() != b.hidden {
                 b.show();
+            }
+            if b.clock != clock {
+                b.clock = clock.clone();
+                b.draw_top();
             }
         }
     }

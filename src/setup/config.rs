@@ -163,6 +163,9 @@ pub static WALL: Flag = Flag::new("wallpaper-color", true);
 pub static HOGS: Flag = Flag::new("hog-warning", true);
 pub static FROZEN: Flag = Flag::new("frozen-apps", true);
 pub static QUIT: Flag = Flag::new("force-quit", true);
+pub static SHELF: Flag = Flag::new("file-shelf", true);
+pub static DESKTOPS: Flag = Flag::new("desktops", true);
+pub static NET: Flag = Flag::new("network-speed", true);
 
 impl Flag {
     const fn new(name: &'static str, usual: bool) -> Self {

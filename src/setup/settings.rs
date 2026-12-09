@@ -40,7 +40,7 @@ pub const slider_names: [&str; max_sliders] = [
     "Blur",
 ];
 
-pub const max_toggles: usize = 27;
+pub const max_toggles: usize = 30;
 pub const WIFI: usize = 0;
 pub const BLUETOOTH: usize = 1;
 pub const MIC: usize = 2;
@@ -70,6 +70,9 @@ pub const METERS: usize = 23;
 pub const HOGS: usize = 24;
 pub const FROZEN: usize = 25;
 pub const QUIT: usize = 26;
+pub const SHELF: usize = 27;
+pub const DESKTOPS: usize = 28;
+pub const NET: usize = 29;
 
 pub const toggle_look: [(&str, &str); max_toggles] = [
     ("\u{E701}", "Wi-Fi"),
@@ -99,6 +102,9 @@ pub const toggle_look: [(&str, &str); max_toggles] = [
     ("\u{E7BA}", "Hog warning"),
     ("\u{E916}", "Frozen apps"),
     ("\u{E711}", "Ctrl+Alt+End"),
+    ("\u{E7B8}", "File drawer"),
+    ("\u{E7C4}", "Desktops"),
+    ("\u{E8AB}", "Network speed"),
 ];
 
 static AWAKE_ON: AtomicBool = AtomicBool::new(false);
@@ -347,6 +353,9 @@ fn read() -> State {
     s.toggles[HOGS] = Some(config::HOGS.get());
     s.toggles[FROZEN] = Some(config::FROZEN.get());
     s.toggles[QUIT] = Some(config::QUIT.get());
+    s.toggles[SHELF] = Some(config::SHELF.get());
+    s.toggles[DESKTOPS] = Some(config::DESKTOPS.get());
+    s.toggles[NET] = Some(config::NET.get());
     s.toggles[METERS] = Some(config::METERS.get());
     s.sliders[GLASS..].copy_from_slice(&theme::sliders());
     s

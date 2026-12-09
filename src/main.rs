@@ -15,7 +15,7 @@ mod topbar;
 use launcher::{apps, calc, clips, commands, emoji, files, recent, search, thumbs, web};
 use setup::{autostart, color, config, install, settings, theme, updates, zoom};
 use system::{ask, firefox, guide, hogs, hook, mixer, sound};
-use taskbar::{desk, pins, second, snap, switcher, tray, winbar};
+use taskbar::{desk, desktops, pins, second, shelf, snap, switcher, tray, winbar};
 use topbar::{calendar, downloads, feed, links, media, popup, weather, widgets};
 
 use apps::AppEntry;

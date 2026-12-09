@@ -6,11 +6,12 @@ use crate::color::{accent, accent_or, tint_icon, tinted};
 use crate::commands;
 use crate::desk::{
     art_rect, back_rect, box_cell, box_size, box_tip, card_rect, card_size, check_rect,
-    chevron_rect, clear_rect, collar, flip_rect, flips, graph_rect, groups, heading_rect,
-    item_rect, items_visible, max_rows, max_toasts, media_button, meter_w, more_rect, note_rect,
-    output_rect, panel_h, panel_size, pearl_head, pearl_window, pearl_x, power_rect, powers,
-    row_button, row_rect, seek_rect, settings_size, slider_icon, slider_row, slider_track, sliders,
-    themes_rect, toast_rect, toast_size, tool_rect, tools, BarLayout, Hit, TopLayout,
+    chevron_rect, clear_rect, collar, drawer_file, drawer_size, drawer_tip, flip_rect, flips,
+    graph_rect, groups, heading_rect, item_rect, items_visible, max_rows, max_toasts, media_button,
+    meter_w, more_rect, note_rect, output_rect, panel_h, panel_size, pearl_head, pearl_window,
+    pearl_x, power_rect, powers, row_button, row_rect, seek_rect, settings_size, slider_icon,
+    slider_row, slider_track, sliders, themes_rect, toast_rect, toast_size, tool_rect, tools,
+    BarLayout, Hit, TopLayout,
 };
 use crate::downloads::{self, Download, State};
 use crate::feed::{Note, Snap};
@@ -21,6 +22,7 @@ use crate::mixer::Sound;
 use crate::pins::{self, Pin};
 use crate::popup::{self, Level};
 use crate::settings::{self, slider_glyphs, slider_names, toggle_look};
+use crate::shelf;
 use crate::theme;
 use crate::thumbs::{self, Thumbs};
 use crate::tray::TrayIcon;
@@ -169,6 +171,12 @@ pub struct BarView<'a> {
     pub sounds: &'a [Sound],
     // shown instead of the hovered icon's title
     pub say: Option<&'a str>,
+    pub shelf: &'a [(String, Option<Icon>)],
+    pub drawer_open: bool,
+    // which desktop is showing
+    pub desktop: usize,
+    // bytes a second, down and up
+    pub net: (f64, f64),
 }
 
 pub struct TopView<'a> {
@@ -818,18 +826,92 @@ impl Renderer {
                     }
                 }
             }
-            if let Some(Hit::Win(i)) = v.hover {
-                if let Some(item) = items.get(i) {
-                    let x = l.win(items.len().min(l.max_wins())).left + 8.0;
-                    let room = l.w - 10.0 - x;
-                    let text = v.say.map_or_else(|| item.title(), str::to_string);
-                    if room > 60.0 {
-                        r.text(&text, &r.search, rc(x, 0.0, room, l.h), 0xFFFFFF, 0.85)?;
-                    }
+            r.bar_tail(l, v)?;
+            let said = match v.hover {
+                Some(Hit::Win(i)) => {
+                    items.get(i).map(|item| v.say.map_or_else(|| item.title(), str::to_string))
+                }
+                Some(Hit::Drawer) => Some(match v.shelf.len() {
+                    0 => "File drawer, drop files here to keep them handy".into(),
+                    1 => "File drawer, 1 file".into(),
+                    n => format!("File drawer, {n} files"),
+                }),
+                Some(Hit::Desktop(i)) => Some(format!("Desktop {}", i + 1)),
+                Some(Hit::NewDesktop) => Some("New desktop".into()),
+                Some(Hit::Corner) => Some("Show desktop".into()),
+                _ => None,
+            };
+            if let Some(text) = said {
+                let x = l.win(items.len().min(l.max_wins())).left + 8.0;
+                let room = l.drawer().left - 10.0 - x;
+                if room > 60.0 {
+                    r.text(&text, &r.search, rc(x, 0.0, room, l.h), 0xFFFFFF, 0.85)?;
                 }
             }
             Ok(())
         })
+    }
+
+    // the drawer button, the desktops, the network speed and the show desktop corner
+    fn bar_tail(&mut self, l: &BarLayout, v: &BarView) -> Result<()> {
+        let square = |c: Rc| {
+            let n = (c.right - c.left).min(l.h) - 4.0;
+            rc((c.left + c.right - n) / 2.0, (l.h - n) / 2.0, n, n)
+        };
+        if l.tail.drawer {
+            let c = l.drawer();
+            let over = v.hover == Some(Hit::Drawer);
+            if over || v.drawer_open {
+                self.highlight(square(c), 0.45 * self.glow)?;
+            }
+            let a = if over || v.drawer_open { 0.95 } else { 0.7 };
+            self.text("\u{E7B8}", &self.glyph, c, 0xFFFFFF, a)?;
+        }
+        if l.tail.desktops.is_some() {
+            let n = l.dots();
+            for i in 0..l.spots() {
+                let c = l.desktop(i);
+                let over = matches!(v.hover, Some(Hit::Desktop(k)) if k == i)
+                    || (i == n && v.hover == Some(Hit::NewDesktop));
+                let (cx, cy) = ((c.left + c.right) / 2.0, l.h / 2.0);
+                if i == n {
+                    let a = if over { 0.95 } else { 0.5 };
+                    self.text("\u{E710}", &self.tiny, c, 0xFFFFFF, a)?;
+                } else if i == v.desktop {
+                    let b = self.solid(accent_or(0.86, 0xFFFFFF), 0.95)?;
+                    unsafe {
+                        self.rt.FillRoundedRectangle(&rr(rc(cx - 4.0, cy - 3.0, 8.0, 6.0), 3.0), &b)
+                    };
+                } else {
+                    let b = self.solid(0xFFFFFF, if over { 0.85 } else { 0.45 })?;
+                    unsafe {
+                        self.rt.FillRoundedRectangle(&rr(rc(cx - 2.5, cy - 2.5, 5.0, 5.0), 2.5), &b)
+                    };
+                }
+            }
+        }
+        if l.tail.net {
+            let c = l.net();
+            let speed = |b: f64| format!("{}/s", downloads::size(b));
+            let half = l.h / 2.0;
+            let (down, up) = (
+                rc(c.left, 1.0, c.right - c.left - 6.0, half - 1.0),
+                rc(c.left, half - 1.0, c.right - c.left - 6.0, half - 1.0),
+            );
+            self.text(&format!("\u{2193} {}", speed(v.net.0)), &self.status, down, 0xFFFFFF, 0.8)?;
+            self.text(&format!("\u{2191} {}", speed(v.net.1)), &self.status, up, 0xFFFFFF, 0.6)?;
+        }
+        if l.tail.corner {
+            let c = l.corner();
+            let k = if v.hover == Some(Hit::Corner) { 0.35 * self.glow + 0.1 } else { 0.0 };
+            if k > 0.0 {
+                self.fill_grad(c, 0.0, &[(0.0, 0xFFFFFF, k), (1.0, 0xFFFFFF, k * 0.6)])?;
+            }
+            // a thin line, so it's findable
+            let line = rc(c.left, l.h * 0.25, 1.0, l.h * 0.5);
+            self.fill_grad(line, 0.0, &[(0.0, 0xFFFFFF, 0.3), (1.0, 0xFFFFFF, 0.3)])?;
+        }
+        Ok(())
     }
 
     pub fn draw_top(
@@ -841,23 +923,7 @@ impl Renderer {
         v: &TopView,
     ) -> Result<()> {
         self.frame(s, scale, |r| {
-            let bar = rc(0.0, 0.0, l.w, l.h);
-            r.frost(bar, 0.0, back, (l.w, l.h))?;
-            r.fill_grad(
-                Rc { bottom: l.h * 0.45, ..bar },
-                0.0,
-                &[(0.0, 0xFFFFFF, 0.20), (1.0, 0xFFFFFF, 0.03)],
-            )?;
-            r.fill_grad(
-                rc(0.0, l.h - 2.0, l.w, 1.0),
-                0.0,
-                &[(0.0, 0xFFFFFF, 0.18), (1.0, 0xFFFFFF, 0.18)],
-            )?;
-            r.fill_grad(
-                rc(0.0, l.h - 1.0, l.w, 1.0),
-                0.0,
-                &[(0.0, 0x000000, 0.6), (1.0, 0x000000, 0.6)],
-            )?;
+            r.top_glass(l, back)?;
             let tile = |c: Rc| Rc {
                 left: c.left + 1.5,
                 top: c.top + 2.0,
@@ -983,15 +1049,54 @@ impl Renderer {
                 let n = if v.notes > 9 { "9+".to_string() } else { v.notes.to_string() };
                 r.text(&n, &r.label, Rc { left: b.left + 18.0, ..b }, 0xFFFFFF, 1.0)?;
             }
-            let c = lift(l.clock());
-            r.text(
-                &format!("{}   {}", v.clock.0, v.clock.1),
-                &r.clock,
-                Rc { left: c.left + 10.0, ..c },
-                0xFFFFFF,
-                0.95,
-            )
+            r.top_clock(l, v.clock)
         })
+    }
+
+    // the top bar on other monitors, just the time and date
+    pub fn draw_top_simple(
+        &mut self,
+        s: &Surface,
+        scale: f32,
+        back: Option<&Backdrop>,
+        l: &TopLayout,
+        clock: &(String, String),
+    ) -> Result<()> {
+        self.frame(s, scale, |r| {
+            r.top_glass(l, back)?;
+            r.top_clock(l, clock)
+        })
+    }
+
+    fn top_glass(&self, l: &TopLayout, back: Option<&Backdrop>) -> Result<()> {
+        let bar = rc(0.0, 0.0, l.w, l.h);
+        self.frost(bar, 0.0, back, (l.w, l.h))?;
+        self.fill_grad(
+            Rc { bottom: l.h * 0.45, ..bar },
+            0.0,
+            &[(0.0, 0xFFFFFF, 0.20), (1.0, 0xFFFFFF, 0.03)],
+        )?;
+        self.fill_grad(
+            rc(0.0, l.h - 2.0, l.w, 1.0),
+            0.0,
+            &[(0.0, 0xFFFFFF, 0.18), (1.0, 0xFFFFFF, 0.18)],
+        )?;
+        self.fill_grad(
+            rc(0.0, l.h - 1.0, l.w, 1.0),
+            0.0,
+            &[(0.0, 0x000000, 0.6), (1.0, 0x000000, 0.6)],
+        )
+    }
+
+    fn top_clock(&self, l: &TopLayout, clock: &(String, String)) -> Result<()> {
+        let c = l.clock();
+        self.text(
+            &format!("{}   {}", clock.0, clock.1),
+            &self.clock,
+            Rc { left: c.left + 10.0, bottom: c.bottom - 1.0, ..c },
+            0xFFFFFF,
+            0.95,
+        )
     }
     // circular gradient lit from `origin`, given as an offset from the centre
     fn radial(
@@ -1696,6 +1801,42 @@ impl Renderer {
                 )?;
             }
             Ok(())
+        })
+    }
+
+    pub fn draw_drawer(
+        &mut self,
+        s: &Surface,
+        scale: f32,
+        back: Option<&Backdrop>,
+        files: &[(String, Option<Icon>)],
+        hover: Option<Hit>,
+    ) -> Result<()> {
+        self.frame(s, scale, |r| {
+            let (w, h) = drawer_size(files.len());
+            r.glass(rc(pad, pad, w - pad * 2.0, h - pad * 2.0), corner_r, back, (w, h))?;
+            for (i, (path, icon)) in files.iter().enumerate() {
+                let c = drawer_file(i);
+                if hover == Some(Hit::Shelf(i)) {
+                    r.hover_light(inset(c, 2.0), 0.8)?;
+                }
+                let mid = (c.left + c.right) / 2.0;
+                r.draw_icon(
+                    path,
+                    ["", ""],
+                    icon.as_ref(),
+                    rc(mid - 16.0, c.top + 10.0, 32.0, 32.0),
+                    1.0,
+                )?;
+                let name = rc(c.left + 4.0, c.top + 46.0, c.right - c.left - 8.0, 20.0);
+                r.text(&shelf::name(path), &r.label, name, 0xFFFFFF, 0.9)?;
+            }
+            let tip = match hover {
+                _ if files.is_empty() => "Drop files here to keep them handy",
+                Some(Hit::Shelf(_)) => "Drag it out, or right-click to take it out of the drawer",
+                _ => "Drag files in and out",
+            };
+            r.text(tip, &r.label, drawer_tip(files.len()), 0xFFFFFF, 0.85)
         })
     }
 

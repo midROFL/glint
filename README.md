@@ -8,9 +8,10 @@ A glassy taskbar, top bar and app launcher for Windows, written in Rust. It repl
 - **Clipboard history:** Win+Shift+V shows recent copies and Enter pastes one. They're only kept in memory.
 - **Alt+Tab:** live pictures of your windows.
 - **Snapping:** hold Shift while dragging a window to drop it into a zone, and press 1 to 5 to change the layout. Win+Alt+Left and Right move the window in use.
-- **Taskbar:** your pinned and open apps. Drag icons to reorder them, or right-click an app in the launcher to add or remove it. Hover for window previews, scroll to switch windows, Ctrl+scroll for that app's volume, middle-click for a new window and right-click for recent files.
+- **Taskbar:** your pinned and open apps. Drag icons to reorder them, or right-click an app in the launcher to add or remove it. Hover for window previews, scroll to switch windows, Ctrl+scroll for that app's volume, middle-click for a new window and right-click for recent files. Drop a file on an app to open it there.
 - **Top bar:** clock, calendar with a timer and alarms, what's playing, notifications, Firefox downloads, processor, memory and battery use, and a box for tray icons.
-- **Other monitors:** a taskbar with just the windows there. Turn it off in Settings, Look.
+- **End of the taskbar:** a file drawer, dots for your virtual desktops, network speed and a corner that shows the desktop. The drawer opens above its button and stays open while you drag files in and out of it, so files can wait there until you need them. Dropping files anywhere else on the taskbar puts them in it too, and right-click one to take it out. Finished Firefox downloads can be dragged out the same way. Click a dot to switch desktops, or right-click it to close that desktop. The drawer, the dots and network speed can each be turned off in Settings, Look.
+- **Other monitors:** a taskbar with just the windows there, and a plain top bar with the time and date. Turn them off in Settings, Look.
 - **Volume popup:** replaces the one from Windows. Ctrl and the volume keys change brightness.
 - **Desktop widgets:** a clock, what's playing and the weather. Turn on the ones you want in Settings, Look. Type "weather Paris" in the launcher to pick a place, and drag them where you like.
 - **Themes:** small text files. Make one with the sliders in Settings, Look, or put one you got from someone in `%APPDATA%\Glint\themes`. Icon tint turns app icons toward one color.

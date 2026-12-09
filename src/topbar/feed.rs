@@ -245,10 +245,17 @@ pub fn snapshot(prev: &Snap, cache: &mut Cache) -> Snap {
         })
         .collect();
     cache.retain(|k, _| found.iter().any(|w| &w.key == k));
+    // The front window on the main screen still counts while another monitor has focus,
+    // so a fullscreen video stays on top when you click something next to it
+    let main = unsafe { MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) };
+    let on_main = |h: HWND| unsafe { MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) } == main;
+    let front =
+        found.iter().filter(|w| !w.minimized).map(|w| HWND(w.hwnd as *mut _)).find(|&h| on_main(h));
     let place = |w: &Win| prev.wins.iter().position(|p| p.key == w.key).unwrap_or(usize::MAX);
     found.sort_by_key(place);
     let fg = unsafe { GetForegroundWindow() };
-    Snap { wins: found, active: fg.0 as isize, fullscreen: is_fullscreen(fg) }
+    let fullscreen = is_fullscreen(fg) || front.is_some_and(is_fullscreen);
+    Snap { wins: found, active: fg.0 as isize, fullscreen }
 }
 
 fn post(target: isize) -> bool {

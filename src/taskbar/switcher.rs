@@ -9,6 +9,7 @@ use std::cell::RefCell;
 use std::sync::atomic::{AtomicIsize, Ordering};
 use windows::core::*;
 use windows::Win32::Foundation::*;
+use windows::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_MENU};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -29,6 +30,8 @@ struct Switcher {
     back: Option<Backdrop>,
     at: POINT,
     scale: f32,
+    // windows in the order they were last used, newest first
+    used: Vec<isize>,
 }
 
 thread_local! {
@@ -50,12 +53,33 @@ fn next(now: usize, n: usize, back: bool) -> usize {
     (now + if back { n - 1 } else { 1 }) % n
 }
 
-// last used first, which is how Windows stacks them
-fn recent() -> Vec<Win> {
+// Last used first, like Windows does it. Stacking order alone doesn't work, since a
+// minimized window drops to the bottom and Alt+Tab would get to it last. Windows that
+// haven't been used since Glint started go after, in stacking order
+fn recent(used: &[isize]) -> Vec<Win> {
     let order = feed::all_windows();
     let mut wins = desk::windows();
-    wins.sort_by_key(|w| order.iter().position(|h| h.0 as isize == w.hwnd));
+    wins.sort_by_key(|w| {
+        let last = used.iter().position(|&h| h == w.hwnd).unwrap_or(usize::MAX);
+        (last, order.iter().position(|h| h.0 as isize == w.hwnd))
+    });
     wins
+}
+
+unsafe extern "system" fn on_front(
+    _: HWINEVENTHOOK,
+    _: u32,
+    h: HWND,
+    _: i32,
+    _: i32,
+    _: u32,
+    _: u32,
+) {
+    with(|s| {
+        s.used.retain(|&u| u != h.0 as isize);
+        s.used.insert(0, h.0 as isize);
+        s.used.truncate(100);
+    });
 }
 
 impl Switcher {
@@ -68,7 +92,7 @@ impl Switcher {
             self.scale = desk::scale_at(p);
             let work = desk::monitor(p).rcWork;
             let room = (work.right - work.left) as f32 / self.scale;
-            self.wins = recent();
+            self.wins = recent(&self.used);
             let (n, wide) = thumbs::fit(self.wins.len(), room);
             self.wins.truncate(n);
             let (w, h) = self.pixels(thumbs::size(n, wide));
@@ -223,9 +247,20 @@ pub fn start(instance: HINSTANCE) -> Result<()> {
             back: None,
             at: POINT::default(),
             scale: 1.0,
+            used: Vec::new(),
         };
         SWITCHER.with(|s| *s.borrow_mut() = Some(switcher));
         WINDOW.store(hwnd.0 as isize, Ordering::Relaxed);
+        let flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
+        SetWinEventHook(
+            EVENT_SYSTEM_FOREGROUND,
+            EVENT_SYSTEM_FOREGROUND,
+            None,
+            Some(on_front),
+            0,
+            0,
+            flags,
+        );
     }
     Ok(())
 }

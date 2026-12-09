@@ -6,14 +6,16 @@ use crate::mixer::{self, Sound};
 use crate::pins::{self, BarItem, Pin};
 use crate::render::*;
 use crate::settings::{
-    self, Cmd, ACCEL, AUTOSTART, AWAKE, BLUETOOTH, BLUR, BRIGHTNESS, CLIPS, CLOCK, DARK,
-    EXTENSIONS, FROZEN, GAME, GLASS, HIDDEN, HOGS, METERS, MIC, MONO, MUSIC, POPUP, QUIT, ROUND,
-    SCALE, SECOND, SNAP, START, SWITCHER, TICK, TINT, UPDATES, VOLUME, WALL, WEATHER, WIFI,
+    self, Cmd, ACCEL, AUTOSTART, AWAKE, BLUETOOTH, BLUR, BRIGHTNESS, CLIPS, CLOCK, DARK, DESKTOPS,
+    EXTENSIONS, FROZEN, GAME, GLASS, HIDDEN, HOGS, METERS, MIC, MONO, MUSIC, NET, POPUP, QUIT,
+    ROUND, SCALE, SECOND, SHELF, SNAP, START, SWITCHER, TICK, TINT, UPDATES, VOLUME, WALL, WEATHER,
+    WIFI,
 };
 use crate::thumbs::{self, Thumbs};
 use crate::tray::{self, TrayIcon};
-use crate::{anim, apps, blit, capture, color, config, menu, recent, sound, theme, winbar};
+use crate::{anim, apps, blit, capture, color, config, desktops, menu, recent, shelf, sound};
 use crate::{calendar, second, widgets, zoom};
+use crate::{theme, winbar};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -24,6 +26,7 @@ use windows::Win32::Globalization::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::*;
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
+use windows::Win32::System::Ole::OleInitialize;
 use windows::Win32::System::Power::SetSuspendState;
 use windows::Win32::System::Shutdown::LockWorkStation;
 use windows::Win32::UI::HiDpi::*;
@@ -81,14 +84,71 @@ pub enum Hit {
     Download(usize),
     // a download's row, and which of its buttons
     DownloadButton(usize, usize),
+    Corner,
+    Drawer,
+    // a file in the drawer
+    Shelf(usize),
+    Desktop(usize),
+    NewDesktop,
+}
+
+// what sits at the right end of the taskbar, minus whatever's turned off
+#[derive(Clone, Copy, Default)]
+pub struct Tail {
+    pub drawer: bool,
+    pub desktops: Option<usize>,
+    pub net: bool,
+    pub corner: bool,
 }
 
 pub struct BarLayout {
     pub w: f32,
     pub h: f32,
+    pub tail: Tail,
 }
 
+const corner_w: f32 = 8.0;
+const net_w: f32 = 68.0;
+const dot_w: f32 = 14.0;
+const drawer_button: f32 = 30.0;
+
 impl BarLayout {
+    pub fn corner(&self) -> Rc {
+        let w = if self.tail.corner { corner_w } else { 0.0 };
+        rc(self.w - w, 0.0, w, self.h)
+    }
+
+    pub fn net(&self) -> Rc {
+        let w = if self.tail.net { net_w } else { 0.0 };
+        rc(self.corner().left - w - 4.0, 0.0, w, self.h)
+    }
+
+    // the dots only show once there's more than one desktop
+    pub fn dots(&self) -> usize {
+        self.tail.desktops.filter(|&n| n > 1).unwrap_or(0)
+    }
+
+    // the dots and the plus after them, which goes away once there are enough desktops
+    pub fn spots(&self) -> usize {
+        let plus = self.dots() < desktops::max_desktops;
+        self.dots() + plus as usize
+    }
+
+    pub fn desktops(&self) -> Rc {
+        let w = if self.tail.desktops.is_some() { self.spots() as f32 * dot_w } else { 0.0 };
+        rc(self.net().left - w - 4.0, 0.0, w, self.h)
+    }
+
+    // one past the last dot is the plus that adds a desktop
+    pub fn desktop(&self, i: usize) -> Rc {
+        rc(self.desktops().left + i as f32 * dot_w, 0.0, dot_w, self.h)
+    }
+
+    pub fn drawer(&self) -> Rc {
+        let w = if self.tail.drawer { drawer_button } else { 0.0 };
+        rc(self.desktops().left - w - 4.0, 0.0, w, self.h)
+    }
+
     pub fn cell(&self) -> f32 {
         self.h + 4.0
     }
@@ -106,12 +166,24 @@ impl BarLayout {
     }
 
     pub fn max_wins(&self) -> usize {
-        ((self.w - 16.0 - self.win(0).left) / self.cell()).max(0.0) as usize
+        ((self.drawer().left - 12.0 - self.win(0).left) / self.cell()).max(0.0) as usize
     }
 
     pub fn hit(&self, wins: usize, x: f32, y: f32) -> Option<Hit> {
         if hit(&self.launcher(), x, y) {
             return Some(Hit::Launcher);
+        }
+        if hit(&self.corner(), x, y) {
+            return Some(Hit::Corner);
+        }
+        if hit(&self.drawer(), x, y) {
+            return Some(Hit::Drawer);
+        }
+        if self.tail.desktops.is_some() {
+            let n = self.dots();
+            if let Some(i) = (0..self.spots()).find(|&i| hit(&self.desktop(i), x, y)) {
+                return Some(if i == n { Hit::NewDesktop } else { Hit::Desktop(i) });
+            }
         }
         (0..wins.min(self.max_wins())).find(|&i| hit(&self.win(i), x, y)).map(Hit::Win)
     }
@@ -239,6 +311,34 @@ pub fn box_tip(icons: usize) -> Rc {
     rc(pad + 10.0, h - pad - tip_h - 2.0, w - pad * 2.0 - 20.0, tip_h)
 }
 
+// ---- the file drawer ----
+
+const drawer_cols: usize = 4;
+const file_w: f32 = 84.0;
+const file_h: f32 = 74.0;
+
+pub fn drawer_size(files: usize) -> (f32, f32) {
+    let rows = files.div_ceil(drawer_cols).max(1);
+    (
+        file_w * drawer_cols as f32 + 12.0 + pad * 2.0,
+        file_h * rows as f32 + 12.0 + tip_h + pad * 2.0,
+    )
+}
+
+pub fn drawer_file(i: usize) -> Rc {
+    rc(
+        pad + 6.0 + (i % drawer_cols) as f32 * file_w,
+        pad + 6.0 + (i / drawer_cols) as f32 * file_h,
+        file_w,
+        file_h,
+    )
+}
+
+pub fn drawer_tip(files: usize) -> Rc {
+    let (w, h) = drawer_size(files);
+    rc(pad + 10.0, h - pad - tip_h - 2.0, w - pad * 2.0 - 20.0, tip_h)
+}
+
 // how far the pearl rises above the bar, and the width of the bar's collar around it
 pub const pearl_rise: f32 = 5.0;
 pub const collar: f32 = 4.0;
@@ -260,7 +360,7 @@ pub fn pearl_window(l: &BarLayout) -> ((f32, f32), (f32, f32)) {
 const set_w: f32 = 296.0;
 pub const powers: [&str; 4] = ["Lock", "Sleep", "Restart", "Shut down"];
 
-const page_h: f32 = 538.0;
+const page_h: f32 = 580.0;
 
 // The window is always this size. Shorter pages leave the rest see-through.
 pub fn settings_size() -> (f32, f32) {
@@ -287,7 +387,9 @@ pub fn sliders(page: Page) -> &'static [usize] {
 pub fn flips(page: Page) -> &'static [usize] {
     match page {
         Page::Main => &[WIFI, BLUETOOTH, MIC, GAME, AWAKE],
-        Page::Look => &[START, SECOND, POPUP, METERS, WALL, MONO, CLOCK, WEATHER, MUSIC],
+        Page::Look => {
+            &[START, SECOND, POPUP, METERS, SHELF, DESKTOPS, NET, WALL, MONO, CLOCK, WEATHER, MUSIC]
+        }
         _ => &[
             AUTOSTART, UPDATES, SWITCHER, SNAP, CLIPS, TINT, HOGS, FROZEN, QUIT, DARK, ACCEL,
             EXTENSIONS, HIDDEN,
@@ -299,7 +401,7 @@ pub fn flips(page: Page) -> &'static [usize] {
 // read as one long list. The counts follow the order in flips
 pub fn groups(page: Page) -> &'static [(&'static str, usize)] {
     match page {
-        Page::Look => &[("Taskbar and top bar", 4), ("Color", 2), ("Desktop widgets", 3)],
+        Page::Look => &[("Taskbar and top bar", 7), ("Color", 2), ("Desktop widgets", 3)],
         Page::Options => &[("Startup", 2), ("Extras", 4), ("When it lags", 3), ("Windows", 4)],
         _ => &[],
     }
@@ -483,6 +585,7 @@ struct Desk {
     panel: HWND,
     sett: HWND,
     tray_box: HWND,
+    drawer: HWND,
     card: HWND,
     pearl: HWND,
     peeks: HWND,
@@ -492,6 +595,8 @@ struct Desk {
     pins: Vec<Pin>,
     order: Vec<String>,
     icon_drag: Option<IconDrag>,
+    // a file pressed on, which becomes a drag once the mouse moves: its path and where
+    pull: Option<(String, f32, f32)>,
     thumbs: Option<Thumbs>,
     // the icon was just used, so leave it alone until the mouse moves on
     thumbs_off: bool,
@@ -537,6 +642,7 @@ struct Desk {
     card_since: Option<Instant>,
     box_open: bool,
     box_back: Option<Backdrop>,
+    drawer_open: bool,
     // game mode: notifications wait quietly in the panel
     quiet: bool,
     arrived: Instant,
@@ -546,6 +652,12 @@ struct Desk {
     // None while they're turned off
     meters: Option<links::Meters>,
     cpu_last: (u64, u64),
+    shelf: Vec<(String, Option<apps::Icon>)>,
+    // how many desktops, and which one is showing
+    desktops: (usize, usize),
+    // bytes a second down and up, and the counts it came from
+    net: (f64, f64),
+    net_last: Option<(u64, u64, Instant)>,
     taskbar_created: u32,
     shell_hook: u32,
     ask: Sender<Ask>,
@@ -657,6 +769,8 @@ pub enum Act {
     Tray(TrayIcon, u32),
     Power(usize),
     TrayBox,
+    // the right-click menu of a desktop dot
+    DesktopMenu(usize),
     Uri(&'static str),
 }
 
@@ -750,7 +864,119 @@ impl Desk {
         BarLayout {
             w: (r.right - r.left) as f32 / self.scale,
             h: (r.bottom - r.top) as f32 / self.scale,
+            tail: Tail {
+                drawer: config::SHELF.get(),
+                desktops: config::DESKTOPS.get().then_some(self.desktops.0),
+                net: config::NET.get(),
+                corner: true,
+            },
         }
+    }
+
+    fn add_to_shelf(&mut self, files: Vec<String>) {
+        for f in files {
+            self.shelf.retain(|(p, _)| *p != f);
+            let icon = apps::icon_for(&f);
+            self.shelf.push((f, icon));
+        }
+        // the oldest make room
+        let extra = self.shelf.len().saturating_sub(shelf::max_files);
+        self.shelf.drain(..extra);
+        self.save_shelf();
+    }
+
+    fn save_shelf(&mut self) {
+        let paths: Vec<String> = self.shelf.iter().map(|(p, _)| p.clone()).collect();
+        shelf::save(&paths);
+        if self.drawer_open {
+            self.draw_drawer();
+        }
+    }
+
+    // files moved out of the drawer to somewhere else are gone from it too
+    fn tidy_shelf(&mut self) {
+        let before = self.shelf.len();
+        self.shelf.retain(|(p, _)| std::path::Path::new(p).exists());
+        if self.shelf.len() != before {
+            self.save_shelf();
+        }
+    }
+
+    // takes a file out of the drawer. The file itself stays put
+    fn forget(&mut self, i: usize) {
+        if i < self.shelf.len() {
+            self.shelf.remove(i);
+            self.hover = None;
+            self.save_shelf();
+        }
+    }
+
+    // files dropped on an app open in it, and anywhere else go in the drawer
+    fn dropped(&mut self, hwnd: HWND, x: f32, y: f32, files: Vec<String>) {
+        if hwnd == self.bar {
+            if let Some(Hit::Win(i)) = self.at(self.bar, x, y) {
+                if let Some(app) = self.app_info(i) {
+                    files.iter().for_each(|f| app.open_file(f));
+                }
+                return;
+            }
+        }
+        if config::SHELF.get() {
+            self.add_to_shelf(files);
+        }
+    }
+
+    fn open_drawer(&mut self) {
+        self.tidy_shelf();
+        self.drawer_open = true;
+        self.fade_in(self.drawer);
+        self.draw_drawer();
+        self.draw_bar();
+        unsafe {
+            let _ = ShowWindow(self.drawer, SW_SHOWNOACTIVATE);
+        }
+    }
+
+    fn close_drawer(&mut self) {
+        if self.drawer_open {
+            self.drawer_open = false;
+            self.hover = None;
+            self.draw_bar();
+            self.fade_out(self.drawer);
+        }
+    }
+
+    // above its button on the bar, and growing upward as files go in
+    fn draw_drawer(&mut self) {
+        let n = self.shelf.len();
+        let size = drawer_size(n);
+        let (w, h) = (self.px(size.0), self.px(size.1));
+        let b = self.layout().drawer();
+        let room = self.rect.right - self.rect.left - w;
+        let x = (self.px((b.left + b.right) / 2.0) - w / 2).clamp(0, room.max(0));
+        let at = POINT { x: self.rect.left + x, y: self.thumbs_top(h) };
+        // the wallpaper shows through, like on the bar. What's really behind it keeps
+        // changing while it stays open
+        let spot = RECT { left: at.x, top: at.y, right: at.x + w, bottom: at.y + h };
+        let back = self.wall.as_ref().map(|p| slice(p, &primary().0, &spot));
+        let Ok(s) = Surface::new(w, h) else { return };
+        if self.renderer.draw_drawer(&s, self.scale, back.as_ref(), &self.shelf, self.hover).is_ok()
+        {
+            let (at, alpha) = self.faded(self.drawer, at);
+            blit(self.drawer, at, &s, alpha);
+        }
+    }
+
+    // every two seconds
+    fn measure_net(&mut self) {
+        let now = links::traffic().map(|(down, up)| (down, up, Instant::now()));
+        if let (Some(a), Some(b)) = (self.net_last, now) {
+            let secs = b.2.duration_since(a.2).as_secs_f64().max(0.1);
+            // the counts start over when traffic moves to another adapter
+            let speed = |from: u64, to: u64| to.saturating_sub(from) as f64 / secs;
+            self.net = (speed(a.0, b.0), speed(a.1, b.1));
+        }
+        self.net_last = now;
     }
 
     fn top_layout(&self) -> TopLayout {
@@ -940,6 +1166,9 @@ impl Desk {
         if self.box_open {
             self.draw_box();
         }
+        if self.drawer_open {
+            self.draw_drawer();
+        }
         if self.sett_open {
             self.draw_settings();
         }
@@ -1052,7 +1281,33 @@ impl Desk {
         d.moved
     }
 
+    // a file that can be dragged out from here: one in the drawer or a finished download
+    fn file_at(&self, hwnd: HWND, x: f32, y: f32) -> Option<String> {
+        match self.at(hwnd, x, y)? {
+            Hit::Shelf(i) => Some(self.shelf.get(i)?.0.clone()),
+            Hit::Download(i) => {
+                let d = self.visible_downloads().get(i)?.clone();
+                (d.state == State::Done).then_some(d.path)
+            }
+            _ => None,
+        }
+    }
+
+    // the file to drag out, once the mouse has moved far enough while pressed on it
+    fn pulled(&mut self, x: f32, y: f32) -> Option<String> {
+        let (_, px, py) = self.pull.as_ref()?;
+        let far = unsafe { GetSystemMetrics(SM_CXDRAG) } as f32 / self.scale;
+        if (x - px).abs() <= far && (y - py).abs() <= far {
+            return None;
+        }
+        self.pull.take().map(|p| p.0)
+    }
+
     fn press(&mut self, hwnd: HWND, x: f32, y: f32) {
+        if let Some(path) = self.file_at(hwnd, x, y) {
+            self.pull = Some((path, x, y));
+            unsafe { SetCapture(hwnd) };
+        }
         if let Some(Hit::Win(i)) = self.at(hwnd, x, y) {
             let left = self.layout().win(i).left;
             if let Some(id) = self.icon_ids().into_iter().nth(i) {
@@ -1149,6 +1404,10 @@ impl Desk {
             progress: &self.progress,
             sounds: &self.sounds,
             say: self.said.as_ref().map(|s| s.0.as_str()),
+            shelf: &self.shelf,
+            drawer_open: self.drawer_open,
+            desktop: self.desktops.1,
+            net: self.net,
         };
         if self.renderer.draw_bar(&s, self.scale, self.bar_back.as_ref(), &layout, &v).is_ok() {
             blit(self.bar, POINT { x: self.rect.left, y: self.rect.top }, &s, 255);
@@ -1195,7 +1454,7 @@ impl Desk {
                 let e = anim::ease(since, anim::open);
                 let lift = ((1.0 - e) * 10.0 * self.scale).round() as i32;
                 // everything comes out of its bar
-                let y = if h == self.peeks { at.y + lift } else { at.y - lift };
+                let y = if h == self.peeks || h == self.drawer { at.y + lift } else { at.y - lift };
                 (POINT { y, ..at }, (e * 255.0) as u8)
             }
             _ => (at, 255),
@@ -1431,7 +1690,12 @@ impl Desk {
             let h = GetAncestor(h, GA_ROOTOWNER);
             if h != GetForegroundWindow() {
                 self.calls.entry(h.0 as isize).or_insert(Instant::now());
-                SetTimer(Some(self.bar), 6, 40, None);
+                self.draw_bar();
+                second::tell();
+                // without animations it stays lit, so there's nothing to redraw
+                if anim::enabled() {
+                    SetTimer(Some(self.bar), 6, 40, None);
+                }
             }
         }
     }
@@ -1502,7 +1766,7 @@ impl Desk {
         self.draw_card();
         unsafe {
             let _ = ShowWindow(self.card, SW_SHOWNOACTIVATE);
-            SetTimer(Some(self.bar), 3, 15, None);
+            SetTimer(Some(self.bar), 3, anim::frame, None);
         }
     }
 
@@ -1616,6 +1880,10 @@ impl Desk {
             if self.box_open {
                 self.draw_box();
             }
+        } else if hwnd == self.drawer {
+            if self.drawer_open {
+                self.draw_drawer();
+            }
         } else if hwnd == self.sett {
             if self.sett_open {
                 self.draw_settings();
@@ -1723,7 +1991,7 @@ impl Desk {
                         {
                             self.toasts.insert(0, (n.clone(), Instant::now()));
                             self.arrived = Instant::now();
-                            unsafe { SetTimer(Some(self.bar), 2, 15, None) };
+                            unsafe { SetTimer(Some(self.bar), 2, anim::frame, None) };
                         }
                     }
                     self.seeded = true;
@@ -1742,6 +2010,9 @@ impl Desk {
         if self.box_open {
             self.draw_box();
         }
+        if self.drawer_open {
+            self.draw_drawer();
+        }
         if self.sett_open {
             self.draw_settings();
         }
@@ -1758,6 +2029,20 @@ impl Desk {
             if m != self.meters {
                 self.meters = m;
                 self.draw_top();
+            }
+            if config::NET.get() {
+                let before = self.net;
+                self.measure_net();
+                if self.net != before {
+                    self.draw_bar();
+                }
+            }
+        }
+        if config::DESKTOPS.get() {
+            let d = desktops::read();
+            if d != self.desktops {
+                self.desktops = d;
+                self.draw_bar();
             }
         }
         if self.replace {
@@ -1822,6 +2107,8 @@ impl Desk {
             Some(if over_close { Hit::ThumbClose(i) } else { Hit::Thumb(i) })
         } else if hwnd == self.tray_box {
             (0..self.tray.len()).find(|&i| hit(&box_cell(i), x, y)).map(Hit::Tray)
+        } else if hwnd == self.drawer {
+            (0..self.shelf.len()).find(|&i| hit(&drawer_file(i), x, y)).map(Hit::Shelf)
         } else if hwnd == self.sett {
             if !self.sett_open {
                 return None; // fading away
@@ -1957,6 +2244,12 @@ impl Desk {
         if self.drop_icon() || self.release_drag() {
             return None;
         }
+        // it didn't move, so it was only a click
+        if self.pull.take().is_some() {
+            unsafe {
+                let _ = ReleaseCapture();
+            }
+        }
         match self.at(hwnd, x, y)? {
             Hit::Slider(_) => None,
             Hit::SliderIcon(SCALE) => {
@@ -2024,6 +2317,18 @@ impl Desk {
                 }
                 if i == QUIT {
                     config::QUIT.set(on);
+                    return None;
+                }
+                if i == SHELF || i == DESKTOPS || i == NET {
+                    let flag = [&config::SHELF, &config::DESKTOPS, &config::NET][i - SHELF];
+                    flag.set(on);
+                    if !config::SHELF.get() {
+                        self.close_drawer();
+                    }
+                    self.desktops = desktops::read();
+                    self.net_last = None;
+                    self.net = (0.0, 0.0);
+                    self.draw_bar();
                     return None;
                 }
                 if i >= CLOCK {
@@ -2144,6 +2449,27 @@ impl Desk {
                 None
             }
             Hit::Clock => Some(Act::Calendar),
+            Hit::Corner => {
+                desktops::show_desktop();
+                None
+            }
+            Hit::Desktop(i) => {
+                desktops::switch(i);
+                None
+            }
+            Hit::NewDesktop => {
+                desktops::add();
+                None
+            }
+            Hit::Drawer => {
+                if self.drawer_open {
+                    self.close_drawer();
+                } else {
+                    self.open_drawer();
+                }
+                None
+            }
+            Hit::Shelf(i) => Some(Act::Start(self.shelf.get(i)?.0.clone())),
             Hit::Toast(i) => {
                 let n = self.toasts.remove(i).0;
                 self.hover = None;
@@ -2673,6 +2999,12 @@ pub fn run(act: Option<Act>) {
                 }
             }
         }
+        Some(Act::DesktopMenu(i)) => {
+            let Some(bar) = with(|d| d.bar) else { return };
+            if menu(bar, &[(1, w!("Close desktop"))]) == 1 {
+                desktops::close(i);
+            }
+        }
         Some(Act::Menu) => {
             let Some(bar) = with(|d| d.bar) else { return };
             match menu(bar, &[(3, w!("Task Manager")), (4, w!("Quit Glint"))]) {
@@ -2749,7 +3081,28 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_MOUSEMOVE => {
             let (x, y) = xy();
+            // the drag runs its own loop until the drop, so it can't be inside the borrow
+            if let Some(path) = with(|d| d.pulled(x, y)).flatten() {
+                let _ = ReleaseCapture();
+                shelf::drag_out(&path);
+                with(Desk::tidy_shelf);
+                return LRESULT(0);
+            }
             with(|d| d.mouse(hwnd, x, y));
+        }
+        WM_DROPFILES => {
+            let drop = HDROP(wp.0 as *mut _);
+            let mut files = Vec::new();
+            for i in 0..DragQueryFileW(drop, u32::MAX, None) {
+                let mut buf = vec![0u16; DragQueryFileW(drop, i, None) as usize + 1];
+                let n = DragQueryFileW(drop, i, Some(&mut buf)) as usize;
+                files.push(String::from_utf16_lossy(&buf[..n]));
+            }
+            let mut p = POINT::default();
+            let _ = DragQueryPoint(drop, &mut p);
+            DragFinish(drop);
+            let s = with(|d| d.scale).unwrap_or(1.0);
+            with(|d| d.dropped(hwnd, p.x as f32 / s, p.y as f32 / s, files));
         }
         WM_MOUSELEAVE => {
             with(|d| {
@@ -2780,6 +3133,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_RBUTTONUP => {
             let (x, y) = xy();
             run(with(|d| {
+                if hwnd == d.drawer {
+                    if let Some(Hit::Shelf(i)) = d.at(hwnd, x, y) {
+                        d.forget(i);
+                    }
+                    return None;
+                }
                 if ![d.bar, d.top, d.pearl, d.tray_box].contains(&hwnd) {
                     return None;
                 }
@@ -2788,6 +3147,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         d.tray.get(i).map_or(Act::Menu, |t| Act::Tray(t.clone(), WM_RBUTTONUP))
                     }
                     _ if hwnd == d.tray_box => return None,
+                    Some(Hit::Desktop(i)) => Act::DesktopMenu(i),
                     Some(Hit::Win(i)) => {
                         d.put_away();
                         d.app_info(i).map_or(Act::Menu, Act::AppMenu)
@@ -2827,6 +3187,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_CAPTURECHANGED => {
             with(|d| {
                 d.drag = None;
+                d.pull = None;
                 // something else took the mouse, keep the order so far
                 d.drop_icon();
             });
@@ -2913,6 +3274,7 @@ pub fn start(instance: HINSTANCE) -> Result<()> {
         let panel = make(w!("Glint panel"), base)?;
         let sett = make(w!("Glint settings"), base)?;
         let tray_box = make(w!("Glint tray"), base)?;
+        let drawer = make(w!("Glint drawer"), base | WS_EX_NOACTIVATE)?;
         let card = make(w!("Glint media"), base | WS_EX_NOACTIVATE)?;
         // owned by the bar, so windows keeps it on top of the bar
         let pearl = CreateWindowExW(
@@ -2931,6 +3293,11 @@ pub fn start(instance: HINSTANCE) -> Result<()> {
         )?;
         let peeks = make(w!("Glint windows"), base | WS_EX_NOACTIVATE)?;
         let _ = RegisterShellHookWindow(bar);
+        // files dropped on the bar or the drawer go in the drawer, and dragging them back out
+        // needs OLE
+        DragAcceptFiles(bar, true);
+        DragAcceptFiles(drawer, true);
+        let _ = OleInitialize(None);
         let (tx, rx) = channel();
         let sound_cmd = mixer::watch(tx.clone(), bar.0 as isize);
         let cmd = settings::watch(tx.clone(), bar.0 as isize);
@@ -2943,6 +3310,7 @@ pub fn start(instance: HINSTANCE) -> Result<()> {
             panel,
             sett,
             tray_box,
+            drawer,
             card,
             pearl,
             peeks,
@@ -2952,6 +3320,7 @@ pub fn start(instance: HINSTANCE) -> Result<()> {
             pins: Vec::new(),
             order: Vec::new(),
             icon_drag: None,
+            pull: None,
             thumbs: None,
             thumbs_off: false,
             strayed: None,
@@ -2991,12 +3360,17 @@ pub fn start(instance: HINSTANCE) -> Result<()> {
             card_since: None,
             box_open: false,
             box_back: None,
+            drawer_open: false,
             quiet: false,
             arrived: Instant::now(),
             peek: false,
             ticks: 0,
             meters: None,
             cpu_last: (0, 0),
+            shelf: shelf::load().into_iter().map(|p| (p.clone(), apps::icon_for(&p))).collect(),
+            desktops: desktops::read(),
+            net: (0.0, 0.0),
+            net_last: None,
             taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
             shell_hook: RegisterWindowMessageW(w!("SHELLHOOK")),
             ask,
@@ -3064,12 +3438,23 @@ mod tests {
     #[test]
     fn bar_parts_never_overlap() {
         for (w, h) in [(2560.0, 30.0), (1280.0, 34.0), (800.0, 48.0)] {
-            let l = BarLayout { w, h };
+            let tail = Tail { drawer: true, desktops: Some(4), net: true, corner: true };
+            let l = BarLayout { w, h, tail };
             let n = l.max_wins();
             assert!(n > 5);
-            assert!(l.win(n - 1).right <= w && l.launcher().right <= l.win(0).left);
+            assert!(l.win(n - 1).right <= l.drawer().left && l.launcher().right <= l.win(0).left);
+            assert!(l.drawer().right <= l.desktops().left);
+            assert!(l.desktop(4).right <= l.net().left && l.net().right <= l.corner().left);
+            assert!(l.corner().right <= w);
             assert_eq!(l.hit(99, l.win(2).left + 1.0, 1.0), Some(Hit::Win(2)));
             assert_eq!(l.hit(2, l.win(2).left + 1.0, 1.0), None);
+            assert_eq!(l.hit(0, l.drawer().left + 1.0, 1.0), Some(Hit::Drawer));
+            assert_eq!(l.hit(0, l.desktop(2).left + 1.0, 1.0), Some(Hit::Desktop(2)));
+            assert_eq!(l.hit(0, l.desktop(4).left + 1.0, 1.0), Some(Hit::NewDesktop));
+            let full = BarLayout { w, h, tail: Tail { desktops: Some(5), ..tail } };
+            assert_eq!(full.spots(), 5); // no plus
+            assert_eq!(full.hit(0, full.desktop(4).left + 1.0, 1.0), Some(Hit::Desktop(4)));
+            assert_eq!(l.hit(0, w - 1.0, 1.0), Some(Hit::Corner));
         }
     }
 
@@ -3180,6 +3565,19 @@ mod tests {
     }
 
     #[test]
+    fn drawer_holds_every_file() {
+        for n in [0, 1, 4, 5, shelf::max_files] {
+            let (w, h) = drawer_size(n);
+            let tip = drawer_tip(n);
+            assert!(tip.right <= w - pad && tip.bottom <= h - pad);
+            for i in 0..n {
+                let c = drawer_file(i);
+                assert!(c.right <= w - pad && c.bottom <= tip.top + 4.0, "{i} of {n}");
+            }
+        }
+    }
+
+    #[test]
     fn pages_fit_the_panel() {
         let lists =
             [Page::Themes, Page::Wifi, Page::Bluetooth, Page::Sound, Page::Network, Page::System];
@@ -3196,7 +3594,7 @@ mod tests {
     #[test]
     fn pearl_rises_above_the_bar() {
         for h in [30.0, 34.0, 48.0] {
-            let l = BarLayout { w: 2560.0, h };
+            let l = BarLayout { w: 2560.0, h, tail: Default::default() };
             let r = l.pearl() / 2.0;
             let (size, (cx, cy)) = pearl_window(&l);
             let above_bar = pearl_head - (cy - r);

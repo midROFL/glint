@@ -1,6 +1,8 @@
 pub mod desk;
+pub mod desktops;
 pub mod pins;
 pub mod second;
+pub mod shelf;
 pub mod snap;
 pub mod switcher;
 pub mod tray;
