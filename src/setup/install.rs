@@ -25,7 +25,7 @@ fn shortcut() -> Option<PathBuf> {
     Some(files::folder(&FOLDERID_Programs)?.join("Glint.lnk"))
 }
 
-// the copy that updates itself
+// where Glint lives once installed, and the copy updates replace
 pub fn installed() -> Option<PathBuf> {
     Some(home()?.join("glint.exe"))
 }
@@ -39,6 +39,21 @@ pub fn should_move() -> bool {
     let Ok(exe) = std::env::current_exe() else { return false };
     let build = exe.ancestors().any(|d| d.file_name().is_some_and(|n| n == "target"));
     !build && !running_installed()
+}
+
+// the same program as the installed one, byte for byte
+pub fn matches_installed() -> bool {
+    let read = |p: PathBuf| std::fs::read(p).ok();
+    let me = std::env::current_exe().ok().and_then(read);
+    me.is_some() && me == installed().and_then(read)
+}
+
+// for a copy an update put in place where there wasn't one before
+pub fn register(exe: &Path) {
+    let _ = add_shortcut(exe);
+    if let Some(dir) = exe.parent() {
+        list_app(dir, exe);
+    }
 }
 
 // compared as real paths: LOCALAPPDATA can hold a short name like JOHNSM~1 while the

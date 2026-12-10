@@ -14,7 +14,7 @@ mod topbar;
 // so every part is crate::name, wherever its folder is
 use launcher::{apps, calc, clips, commands, emoji, files, recent, search, thumbs, web};
 use setup::{autostart, color, config, install, settings, theme, updates, zoom};
-use system::{ask, firefox, guide, hogs, hook, mixer, sound};
+use system::{ask, firefox, guide, hogs, hook, leave, mixer, sound};
 use taskbar::{desk, desktops, pins, second, shelf, snap, switcher, tray, winbar};
 use topbar::{calendar, downloads, feed, links, media, popup, weather, widgets};
 
@@ -1024,6 +1024,14 @@ fn main() -> Result<()> {
             install::install(false);
             return Ok(());
         }
+        // a copy that's the same as the installed one hands over to it, so there's only
+        // ever one copy running and updating
+        if !install::running_installed() && install::matches_installed() {
+            if let Some(exe) = install::installed() {
+                let _ = std::process::Command::new(exe).args(args.iter().skip(1)).spawn();
+                return Ok(());
+            }
+        }
         if install::should_move() && install::install(true) {
             return Ok(());
         }
@@ -1097,6 +1105,7 @@ fn main() -> Result<()> {
         guide::start(instance)?;
         firefox::register();
         ask::start(instance)?;
+        leave::start(instance)?;
         updates::start();
         hogs::start();
         pump();

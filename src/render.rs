@@ -16,6 +16,7 @@ use crate::desk::{
 use crate::downloads::{self, Download, State};
 use crate::feed::{Note, Snap};
 use crate::guide;
+use crate::leave;
 use crate::links::{max_points, rate, Info, Meters, Page};
 use crate::media::{self, Media};
 use crate::mixer::Sound;
@@ -2074,8 +2075,48 @@ impl Renderer {
             r.text(glyph, &r.big_glyph, at, 0xFFFFFF, 1.0)?;
             r.text(&title, &r.title, rc(pad + 52.0, pad + 9.0, w - 64.0, 16.0), 0xFFFFFF, 1.0)?;
             r.text(&body, &r.body, rc(pad + 52.0, pad + 27.0, w - 64.0, 16.0), 0xFFFFFF, 0.85)?;
-            r.button(ask::yes_rect(), yes, &r.label, hover == Some(true))?;
+            if !yes.is_empty() {
+                r.button(ask::yes_rect(), yes, &r.label, hover == Some(true))?;
+            }
             r.button(ask::no_rect(), no, &r.label, hover == Some(false))
+        })
+    }
+
+    pub fn draw_leave(
+        &mut self,
+        s: &Surface,
+        scale: f32,
+        back: Option<&Backdrop>,
+        (w, h): (f32, f32),
+        v: &leave::View,
+    ) -> Result<()> {
+        self.frame(s, scale, |r| {
+            let all = rc(0.0, 0.0, w, h);
+            if let Some(b) = back {
+                let brush = r.back_brush(b, (w, h), (0.0, 0.0))?;
+                unsafe { r.rt.FillRectangle(&all, &brush) };
+            }
+            r.fill_grad(all, 0.0, &[(0.0, 0x000000, 0.55), (1.0, 0x000000, 0.70)])?;
+            let round = leave::ring / 2.0;
+            for (i, (glyph, name, _)) in leave::choices.iter().enumerate() {
+                let c = leave::circle(i, w, h);
+                let lit = v.hover == Some(i) || v.picked == i;
+                let a = if lit { 0.30 } else { 0.12 };
+                r.fill_grad(c, round, &[(0.0, 0xFFFFFF, a), (1.0, 0xFFFFFF, a * 0.6)])?;
+                if i == v.asked {
+                    r.stroke(c, round, accent_or(0.7, 0xFFFFFF), 0.9)?;
+                } else {
+                    r.stroke(c, round, 0xFFFFFF, if lit { 0.5 } else { 0.22 })?;
+                }
+                r.text(glyph, &r.big_glyph, c, 0xFFFFFF, 1.0)?;
+                r.text(name, &r.big, leave::name(i, w, h), 0xFFFFFF, if lit { 1.0 } else { 0.8 })?;
+            }
+            let going = leave::choices[v.asked].2;
+            let s = if v.left == 1 { "" } else { "s" };
+            let text = format!("{going} in {} second{s}", v.left);
+            r.text(&text, &r.label, leave::countdown(w, h), 0xFFFFFF, 0.8)?;
+            let n = leave::choices.len();
+            r.button(leave::cancel(w, h), "Cancel", &r.label, v.hover == Some(n))
         })
     }
 

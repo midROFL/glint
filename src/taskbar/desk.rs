@@ -27,8 +27,6 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::*;
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::Ole::OleInitialize;
-use windows::Win32::System::Power::SetSuspendState;
-use windows::Win32::System::Shutdown::LockWorkStation;
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::*;
@@ -2786,23 +2784,11 @@ pub fn fullscreen() -> bool {
 
 pub fn power(which: usize) {
     close_settings();
-    unsafe {
-        let (question, flag) = match which {
-            0 => {
-                let _ = LockWorkStation();
-                return;
-            }
-            1 => {
-                let _ = SetSuspendState(false, false, false);
-                return;
-            }
-            2 => (w!("Restart now? Save your work first."), "/r"),
-            _ => (w!("Shut down now? Save your work first."), "/s"),
-        };
-        let style = MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2 | MB_SETFOREGROUND;
-        if MessageBoxW(None, question, w!("Glint"), style) == IDYES {
-            let _ = std::process::Command::new("shutdown").args([flag, "/t", "0"]).spawn();
-        }
+    // lock and sleep are easy to undo, the rest get the screen with a countdown
+    if which < 2 {
+        crate::leave::act(which);
+    } else {
+        crate::leave::show(which);
     }
 }
 

@@ -1,5 +1,5 @@
-// keeps the installed Glint up to date from its GitHub releases. Only the installed
-// copy updates, so a build you run yourself is never replaced
+// keeps Glint up to date from its GitHub releases. Any copy can check, but it's always
+// the installed one that gets replaced, and then that's the one that starts
 
 use crate::ask::{self, Question};
 use crate::{config, install, weather, WM_EXIT};
@@ -54,7 +54,8 @@ fn newest(text: &str) -> Option<(String, String)> {
     best.map(|b| (b.1, b.2))
 }
 
-// Windows lets a running program be renamed, so the old one moves aside
+// Windows lets a running program be renamed, so the old one moves aside. With no
+// installed copy yet, this puts the first one there
 fn swap(exe: &Path, link: &str) -> std::io::Result<()> {
     let bad = || std::io::Error::other("the download wasn't a program");
     let (host, path) =
@@ -64,42 +65,43 @@ fn swap(exe: &Path, link: &str) -> std::io::Result<()> {
         return Err(bad());
     }
     let (new, old) = (exe.with_file_name("glint-new.exe"), exe.with_file_name("glint-old.exe"));
+    if let Some(dir) = exe.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
     std::fs::write(&new, &body)?;
     let _ = std::fs::remove_file(&old);
-    std::fs::rename(exe, &old)?;
+    let had = exe.exists();
+    if had {
+        std::fs::rename(exe, &old)?;
+    }
     if let Err(e) = std::fs::rename(&new, exe) {
-        let _ = std::fs::rename(&old, exe);
+        if had {
+            let _ = std::fs::rename(&old, exe);
+        }
         return Err(e);
     }
     Ok(())
 }
 
-fn say(text: &str) {
-    unsafe {
-        MessageBoxW(None, &HSTRING::from(text), w!("Glint"), MB_OK | MB_SETFOREGROUND);
-    }
+// on the same card that asks about updates
+fn say(title: &str, body: &str) {
+    ask::ask(Question::Told { title: title.into(), body: body.into() });
 }
 
 // by hand, it says what it found; on its own, it only speaks up to ask
 fn check(by_hand: bool) {
-    if !install::running_installed() {
-        if by_hand {
-            say("This copy of Glint isn't the installed one, so it doesn't update itself.");
-        }
-        return;
-    }
     let text = weather::download("api.github.com", "/repos/midROFL/glint/releases")
         .map(|b| String::from_utf8_lossy(&b).into_owned());
     let Some((tag, link)) = text.ok().and_then(|t| newest(&t)) else {
         if by_hand {
-            say("Glint couldn't check for updates. Is the internet on?");
+            say("Couldn't check for updates", "Is the internet on?");
         }
         return;
     };
     let mine = env!("CARGO_PKG_VERSION");
     if version(&tag) <= version(mine) {
         if by_hand {
-            say(&format!("Glint {mine} is the newest version."));
+            say("Glint is up to date", &format!("You have the newest version, {mine}."));
         }
         return;
     }
@@ -111,8 +113,12 @@ fn check(by_hand: bool) {
 
 fn update(tag: String, link: String) {
     let Some(exe) = install::installed() else { return };
+    let fresh = !exe.exists();
     if let Err(e) = swap(&exe, &link) {
-        return say(&format!("Glint couldn't update to {tag}.\n\n{e}"));
+        return say(&format!("Couldn't update to {tag}"), &e.to_string());
+    }
+    if fresh {
+        install::register(&exe);
     }
     install::list_version(&tag);
     RESTART.store(true, Ordering::Relaxed);

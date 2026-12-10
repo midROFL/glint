@@ -13,6 +13,7 @@ A glassy taskbar, top bar and app launcher for Windows, written in Rust. It repl
 - **End of the taskbar:** a file drawer, dots for your virtual desktops, network speed and a corner that shows the desktop. The drawer opens above its button and stays open while you drag files in and out of it, so files can wait there until you need them. Dropping files anywhere else on the taskbar puts them in it too, and right-click one to take it out. Finished Firefox downloads can be dragged out the same way. Click a dot to switch desktops, or right-click it to close that desktop. The drawer, the dots and network speed can each be turned off in Settings, Look.
 - **Other monitors:** a taskbar with just the windows there, and a plain top bar with the time and date. Turn them off in Settings, Look.
 - **Volume popup:** replaces the one from Windows. Ctrl and the volume keys change brightness.
+- **Shutting down:** restarting or shutting down dims the screen and shows every way out in a row: lock, sleep, restart, shut down and sign out. It counts down 30 seconds to the one you picked, so walking away still gets it done. Esc or a click on the empty part backs out.
 - **Desktop widgets:** a clock, what's playing and the weather. Turn on the ones you want in Settings, Look. Type "weather Paris" in the launcher to pick a place, and drag them where you like.
 - **Themes:** small text files. Make one with the sliders in Settings, Look, or put one you got from someone in `%APPDATA%\Glint\themes`. Icon tint turns app icons toward one color.
 - **Icon packs:** put a folder of `.png` or `.ico` files in the themes folder and add `icons = <folder name>` to a theme. Name each picture after the program (`firefox.png`) or the app (`Calculator.png`). Apps without a picture keep their usual icon.
@@ -24,7 +25,7 @@ Download `glint.exe` from [Releases](https://github.com/midROFL/glint/releases) 
 
 Windows may warn that it doesn't know the app, since it isn't signed.
 
-It checks for a new release every hour and asks before updating. Turn that off with Auto-update in Settings, Options, and use Check now there (or type "check for updates" in the launcher) to look right away.
+It checks for a new release every hour and asks before updating. Turn that off with Auto-update in Settings, Options, and use Check now there (or type "check for updates" in the launcher) to look right away. Updating always replaces the installed copy and restarts into it, even from a copy you built yourself, and a copy that matches the installed one just starts that one instead.
 
 ## Build
 

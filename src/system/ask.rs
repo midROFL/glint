@@ -1,5 +1,5 @@
-// a card under the top bar like a notification, asking one thing with two buttons.
-// Updates and the hog warning use it
+// a card under the top bar like a notification, asking one thing with two buttons, or
+// telling one thing with a single button. Updates and the hog warning use it
 use crate::render::{hit, pad, rc, Backdrop, Rc, Renderer, Surface};
 use crate::{blit, capture, desk, hogs, sound, updates};
 use std::cell::RefCell;
@@ -22,6 +22,8 @@ pub enum Question {
     Update { tag: String, link: String },
     Hog { pid: u32, name: String, glyph: &'static str, body: String },
     Frozen { pid: u32, name: String },
+    // just letting you know, with one button to put it away
+    Told { title: String, body: String },
 }
 
 // glyph, title, body and the two buttons
@@ -39,6 +41,7 @@ pub fn words(q: &Question) -> (&str, String, String, &str, &str) {
             let body = "End it now, or wait for it to come back".into();
             ("\u{E916}", format!("{name} isn't responding"), body, "End task", "Wait")
         }
+        Question::Told { title, body } => ("\u{E895}", title.clone(), body.clone(), "", "OK"),
     }
 }
 
@@ -124,7 +127,9 @@ impl Card {
     }
 
     fn button_at(&self, x: f32, y: f32) -> Option<bool> {
-        if hit(&yes_rect(), x, y) {
+        // a card with only one button has no yes
+        let one = ASKING.lock().is_ok_and(|a| matches!(*a, Some(Question::Told { .. })));
+        if !one && hit(&yes_rect(), x, y) {
             Some(true)
         } else {
             hit(&no_rect(), x, y).then_some(false)

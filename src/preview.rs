@@ -327,6 +327,23 @@ pub fn desktop(dir: &str) -> Result<()> {
     let frozen = Question::Frozen { pid: 0, name: "Discord.exe".into() };
     r.draw_ask(&s, k, Some(&b), &frozen, Some(false))?;
     write_bmp(&format!("{dir}/frozen.bmp"), &s, &px, w, h)?;
+    let told = Question::Told {
+        title: "Glint is up to date".into(),
+        body: "You have the newest version, 1.8.1.".into(),
+    };
+    r.draw_ask(&s, k, Some(&b), &told, Some(false))?;
+    write_bmp(&format!("{dir}/told.bmp"), &s, &px, w, h)?;
+    let (lw, lh) = (1280.0, 720.0);
+    let s = Surface::new(lw as i32, lh as i32)?;
+    let view = crate::leave::View { asked: 3, picked: 3, hover: Some(1), left: 27 };
+    r.draw_leave(
+        &s,
+        1.0,
+        picture.as_ref().map(|p| desk::slice(p, &mon, &mon)).as_ref(),
+        (lw, lh),
+        &view,
+    )?;
+    write_bmp(&format!("{dir}/leave.bmp"), &s, &px, w, h)?;
     for page in [links::Page::Main, links::Page::Options, links::Page::Look] {
         let s = size(desk::settings_size())?;
         r.draw_settings(&s, k, Some(&b), page, &sample, Some(desk::Hit::Flip(1)))?;
