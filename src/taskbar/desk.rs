@@ -930,9 +930,7 @@ impl Desk {
         self.fade_in(self.drawer);
         self.draw_drawer();
         self.draw_bar();
-        unsafe {
-            let _ = ShowWindow(self.drawer, SW_SHOWNOACTIVATE);
-        }
+        show_on_top(self.drawer);
     }
 
     fn close_drawer(&mut self) {
@@ -1440,9 +1438,7 @@ impl Desk {
         {
             let (at, alpha) = self.faded(self.toast, at);
             blit(self.toast, at, &s, alpha);
-            unsafe {
-                let _ = ShowWindow(self.toast, SW_SHOWNOACTIVATE);
-            }
+            show_on_top(self.toast);
         }
     }
 
@@ -1584,7 +1580,7 @@ impl Desk {
         }
         self.draw_thumbs();
         unsafe {
-            let _ = ShowWindow(self.peeks, SW_SHOWNOACTIVATE);
+            show_on_top(self.peeks);
             SetTimer(Some(self.bar), 7, 60, None);
         }
     }
@@ -1763,7 +1759,7 @@ impl Desk {
         self.card_back = None;
         self.draw_card();
         unsafe {
-            let _ = ShowWindow(self.card, SW_SHOWNOACTIVATE);
+            show_on_top(self.card);
             SetTimer(Some(self.bar), 3, anim::frame, None);
         }
     }
@@ -2663,6 +2659,15 @@ pub fn slice(pic: &apps::Icon, mon: &RECT, bar: &RECT) -> Backdrop {
     let mut b = Backdrop { w: bw as u32, h: bh as u32, px: out };
     b.blur();
     b
+}
+
+// just showing a popup puts it back where it was, so anything else on top that opened
+// since would cover it
+pub fn show_on_top(hwnd: HWND) {
+    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW;
+    unsafe {
+        let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
+    }
 }
 
 pub fn set_alpha(hwnd: HWND, alpha: u8) {

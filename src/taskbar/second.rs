@@ -417,7 +417,7 @@ impl Bar {
         self.strayed = None;
         self.draw_thumbs();
         unsafe {
-            let _ = ShowWindow(self.peeks, SW_SHOWNOACTIVATE);
+            desk::show_on_top(self.peeks);
             SetTimer(Some(self.hwnd), 1, 60, None);
         }
     }
