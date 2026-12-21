@@ -78,6 +78,7 @@ pub enum Hit {
     Meters,
     Goto(Page),
     Back,
+    ResetFont,
     Item(usize),
     Download(usize),
     // a download's row, and which of its buttons
@@ -476,7 +477,18 @@ pub fn flip_rect(i: usize) -> Rc {
 
 pub fn themes_rect() -> Rc {
     let end = group_tops(Page::Look).last().copied().unwrap_or(0.0);
-    rc(pad + 8.0, end + 4.0, set_w - 16.0, 33.0)
+    rc(pad + 8.0, end + 4.0, 92.0, 33.0)
+}
+
+// Themes, the font and Reset share a row, there's no room on the page for another
+pub fn font_rect() -> Rc {
+    let t = themes_rect();
+    Rc { left: t.right + 6.0, right: reset_font_rect().left - 6.0, ..t }
+}
+
+pub fn reset_font_rect() -> Rc {
+    let t = themes_rect();
+    Rc { left: pad + set_w - 8.0 - 58.0, right: pad + set_w - 8.0, ..t }
 }
 
 // the part of the Wi-Fi and Bluetooth switches that opens their page
@@ -662,6 +674,8 @@ struct Desk {
     page: Page,
     info: Info,
     first: usize,
+    // what was typed to jump through a list, and when
+    typed: (String, Option<Instant>),
     clock: (String, String),
     scale: f32,
     rect: RECT,
@@ -1207,6 +1221,78 @@ impl Desk {
         if page.is_form() {
             let _ = self.cmd.send(Cmd::Refresh);
         }
+        self.draw_settings();
+    }
+
+    fn back(&mut self) {
+        let look = matches!(self.page, Page::Themes | Page::Fonts);
+        self.go(if look { Page::Look } else { Page::Main });
+    }
+
+    fn set_font(&mut self, name: &str) {
+        theme::set_font(name);
+        self.restyle();
+    }
+
+    // lists work from the keyboard too: arrows pick, Enter uses, Backspace goes back
+    fn list_key(&mut self, key: VIRTUAL_KEY) -> Option<Act> {
+        let (n, rows) = (self.info.items.len(), items_visible(self.page));
+        let now = match self.hover {
+            Some(Hit::Item(i)) => i as i32,
+            _ => self.first as i32 - 1,
+        };
+        let to = match key {
+            VK_DOWN => now + 1,
+            VK_UP => now - 1,
+            VK_NEXT => now + rows as i32,
+            VK_PRIOR => now - rows as i32,
+            VK_HOME => 0,
+            VK_END => n as i32 - 1,
+            VK_RETURN | VK_SPACE => {
+                let slot = now.checked_sub(self.first as i32)?;
+                let c = item_rect(self.page, usize::try_from(slot).ok()?);
+                return self.click(self.sett, (c.left + c.right) / 2.0, (c.top + c.bottom) / 2.0);
+            }
+            VK_BACK => {
+                self.back();
+                return None;
+            }
+            _ => return None,
+        };
+        self.pick(to.clamp(0, n as i32 - 1).max(0) as usize);
+        None
+    }
+
+    // typing a name jumps to it, like in any Windows list
+    fn list_char(&mut self, c: char) {
+        if c.is_control() {
+            return;
+        }
+        let fresh = self.typed.1.is_none_or(|t| t.elapsed() > Duration::from_millis(900));
+        if fresh {
+            self.typed.0.clear();
+        }
+        self.typed = (self.typed.0.clone() + &c.to_lowercase().to_string(), Some(Instant::now()));
+        let typed = &self.typed.0;
+        if let Some(i) =
+            self.info.items.iter().position(|t| t.title.to_lowercase().starts_with(typed.as_str()))
+        {
+            self.pick(i);
+        }
+    }
+
+    // lights up an item, scrolling the list to it
+    fn pick(&mut self, i: usize) {
+        if self.info.items.is_empty() {
+            return;
+        }
+        let rows = items_visible(self.page);
+        if i < self.first {
+            self.first = i;
+        } else if i >= self.first + rows {
+            self.first = i + 1 - rows;
+        }
+        self.hover = Some(Hit::Item(i));
         self.draw_settings();
     }
 
@@ -2132,6 +2218,12 @@ impl Desk {
             if self.page == Page::Look && hit(&themes_rect(), x, y) {
                 return Some(Hit::Goto(Page::Themes));
             }
+            if self.page == Page::Look && hit(&font_rect(), x, y) {
+                return Some(Hit::Goto(Page::Fonts));
+            }
+            if self.page == Page::Look && hit(&reset_font_rect(), x, y) {
+                return Some(Hit::ResetFont);
+            }
             if self.page == Page::Main {
                 if hit(&output_rect(), x, y) {
                     return Some(Hit::Goto(Page::Sound));
@@ -2348,8 +2440,12 @@ impl Desk {
                 self.go(page);
                 None
             }
+            Hit::ResetFont => {
+                self.set_font("");
+                None
+            }
             Hit::Back => {
-                self.go(if self.page == Page::Themes { Page::Look } else { Page::Main });
+                self.back();
                 None
             }
             Hit::Item(i) => match self.info.items.get(i)?.act.clone() {
@@ -2363,6 +2459,11 @@ impl Desk {
                 Do::KeepTheme => {
                     theme::keep();
                     let _ = self.ask.send(Ask::Open(Page::Themes));
+                    None
+                }
+                Do::Font(name) => {
+                    self.set_font(&name);
+                    let _ = self.ask.send(Ask::Open(Page::Fonts));
                     None
                 }
                 Do::ThemeFolder => Some(Act::Start(theme::folder()?.to_string_lossy().into())),
@@ -3183,6 +3284,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 d.drop_icon();
             });
         }
+        WM_KEYDOWN | WM_CHAR
+            if wp.0 as u16 != VK_ESCAPE.0
+                && with(|d| hwnd == d.sett && !d.page.is_form()) == Some(true) =>
+        {
+            if msg == WM_CHAR {
+                let c = char::from_u32(wp.0 as u32).unwrap_or('\0');
+                with(|d| d.list_char(c));
+            } else {
+                run(with(|d| d.list_key(VIRTUAL_KEY(wp.0 as u16))).flatten());
+            }
+        }
         WM_KEYDOWN if wp.0 as u16 == VK_ESCAPE.0 => {
             close_panel();
             close_settings();
@@ -3368,6 +3480,7 @@ pub fn start(instance: HINSTANCE) -> Result<()> {
             page: Page::Main,
             info: Info::default(),
             first: 0,
+            typed: (String::new(), None),
             clock: clock_text(),
             scale: 1.0,
             rect: RECT::default(),
@@ -3484,7 +3597,7 @@ mod tests {
             let mut all = vec![more_rect()];
             all.extend(sliders(page).iter().flat_map(|&i| [slider_icon(i), slider_track(i)]));
             if page == Page::Look {
-                all.push(themes_rect());
+                all.extend([themes_rect(), font_rect(), reset_font_rect()]);
             }
             all.extend(flips(page).iter().map(|&i| flip_rect(i)));
             all.extend((0..groups(page).len()).map(|g| heading_rect(page, g)));
@@ -3570,8 +3683,15 @@ mod tests {
 
     #[test]
     fn pages_fit_the_panel() {
-        let lists =
-            [Page::Themes, Page::Wifi, Page::Bluetooth, Page::Sound, Page::Network, Page::System];
+        let lists = [
+            Page::Themes,
+            Page::Fonts,
+            Page::Wifi,
+            Page::Bluetooth,
+            Page::Sound,
+            Page::Network,
+            Page::System,
+        ];
         for page in lists {
             let n = items_visible(page);
             assert!(n >= 5, "{page:?} {n}");

@@ -37,6 +37,7 @@ pub enum Page {
     Options,
     Look,
     Themes,
+    Fonts,
     Wifi,
     Bluetooth,
     Sound,
@@ -56,6 +57,7 @@ impl Page {
             Page::Options => "Options",
             Page::Look => "Look",
             Page::Themes => "Themes",
+            Page::Fonts => "Font",
             Page::Wifi => "Wi-Fi",
             Page::Bluetooth => "Bluetooth",
             Page::Sound => "Play sound on",
@@ -68,6 +70,7 @@ impl Page {
         match self {
             Page::Main | Page::Options => "ms-settings:",
             Page::Look | Page::Themes => "ms-settings:personalization",
+            Page::Fonts => "ms-settings:fonts",
             Page::Wifi => "ms-settings:network-wifi",
             Page::Bluetooth => "ms-settings:bluetooth",
             Page::Sound => "ms-settings:sound",
@@ -88,6 +91,7 @@ pub enum Do {
     Theme(String),
     KeepTheme,
     ThemeFolder,
+    Font(String),
     Open(&'static str),
 }
 
@@ -751,6 +755,22 @@ fn themes() -> Info {
     Info { items, ..Default::default() }
 }
 
+// every font there is, with the usual one first so it's easy to go back to
+fn fonts() -> Info {
+    let now = theme::font();
+    let usual = Item::new("\u{E8D2}", "Segoe UI", if now.is_empty() { "In use" } else { "Usual" });
+    let mut items =
+        vec![Item { on: now.is_empty(), ..usual }.act("Use this", Do::Font(String::new()))];
+    for name in crate::render::families().into_iter().filter(|n| n != "Segoe UI") {
+        let on = name == now;
+        let mut i = Item::new("\u{E8D2}", name.clone(), if on { "In use" } else { "" });
+        i.on = on;
+        items.push(i.act("Use this", Do::Font(name)));
+    }
+    items.push(Item::new("\u{E8B7}", "Add a font file", "").act("Open", Do::ThemeFolder));
+    Info { items, ..Default::default() }
+}
+
 pub fn watch(tx: Sender<Feed>, target: isize) -> Sender<Ask> {
     let (send, rx) = channel::<Ask>();
     std::thread::spawn(move || {
@@ -766,7 +786,7 @@ pub fn watch(tx: Sender<Feed>, target: isize) -> Sender<Ask> {
         loop {
             // sleep until asked while no page needs info
             let wait = match page {
-                p if p.is_form() => Duration::from_secs(3600),
+                p if p.is_form() || p == Page::Fonts => Duration::from_secs(3600),
                 Page::Network | Page::System => Duration::from_millis(1000),
                 _ => Duration::from_millis(2500),
             };
@@ -805,6 +825,7 @@ pub fn watch(tx: Sender<Feed>, target: isize) -> Sender<Ask> {
             let mut info = match page {
                 Page::Main | Page::Options | Page::Look => continue,
                 Page::Themes => themes(),
+                Page::Fonts => fonts(),
                 Page::Sound => outputs(),
                 Page::Wifi => wifi(),
                 Page::Bluetooth => bluetooth(),

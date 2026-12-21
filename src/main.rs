@@ -1039,6 +1039,9 @@ fn main() -> Result<()> {
             install::uninstall();
             return Ok(());
         }
+        if install::running_installed() {
+            install::add_run_name();
+        }
         if args.iter().any(|a| a == autostart::turn_on) {
             autostart::set(true);
         }

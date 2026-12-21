@@ -2,6 +2,7 @@
 // puts in place can remove itself again with --uninstall
 
 use crate::{autostart, cls, files, firefox, WM_EXIT};
+use std::os::windows::ffi::OsStrExt;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -16,6 +17,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 const key: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Glint");
 const no_window: u32 = 0x0800_0000;
+const run_key: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\glint.exe");
 
 fn home() -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Programs").join("Glint"))
@@ -145,6 +147,17 @@ fn list_app(dir: &Path, exe: &Path) {
     set_number(w!("NoRepair"), 1);
 }
 
+// so typing glint in Run (Win+R) brings it back when it's been closed or has crashed
+pub fn add_run_name() {
+    let Ok(exe) = std::env::current_exe() else { return };
+    let wide: Vec<u16> = exe.as_os_str().encode_wide().chain([0]).collect();
+    unsafe {
+        let p = Some(wide.as_ptr() as *const _);
+        let _ =
+            RegSetKeyValueW(HKEY_CURRENT_USER, run_key, None, REG_SZ.0, p, wide.len() as u32 * 2);
+    }
+}
+
 // it can't delete itself while it's running
 fn later(what: &str) {
     let line = format!("/c ping -n 4 127.0.0.1 >nul & {what}");
@@ -197,6 +210,7 @@ pub fn uninstall() {
     }
     unsafe {
         let _ = RegDeleteTreeW(HKEY_CURRENT_USER, key);
+        let _ = RegDeleteTreeW(HKEY_CURRENT_USER, run_key);
     }
     if let (true, Some(data)) = (settings, std::env::var_os("APPDATA")) {
         let _ = std::fs::remove_dir_all(PathBuf::from(data).join("Glint"));

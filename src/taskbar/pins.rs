@@ -44,15 +44,15 @@ impl Pin {
         if self.aumid == "microsoft.windows.explorer" {
             return w.exe.ends_with("\\windows\\explorer.exe");
         }
-        if self.exe.is_empty() {
-            return false;
+        let Some((dir, name)) = self.exe.rsplit_once('\\') else { return false };
+        // some apps pin an updater or a little starter, and the real program runs from a
+        // versioned folder next to it, like discord\app-1.0.9275\discord.exe
+        let rest = w.exe.strip_prefix(dir).and_then(|r| r.strip_prefix('\\')).unwrap_or("");
+        if (name == "update.exe" && !rest.is_empty()) || rest.ends_with(&format!("\\{name}")) {
+            return true;
         }
-        // some apps pin an updater that starts the real program
-        match self.exe.strip_suffix("update.exe") {
-            Some(dir) if dir.ends_with('\\') => w.exe.starts_with(dir),
-            // different ids with the same program: a web app and its browser
-            _ => self.exe == w.exe && (self.aumid.is_empty() || w.aumid.is_empty()),
-        }
+        // different ids with the same program: a web app and its browser
+        self.exe == w.exe && (self.aumid.is_empty() || w.aumid.is_empty())
     }
 }
 
@@ -436,6 +436,9 @@ mod tests {
         let pins = [pin("chat", "", r"c:\chat\update.exe")];
         assert_eq!(layout(vec![win(1, "", r"c:\chat\app-1\chat.exe")], &pins).len(), 1);
         assert_eq!(layout(vec![win(1, "", r"c:\chatter\chat.exe")], &pins).len(), 2);
+        let pins = [pin("talk", "talk", r"c:\talk\talk.exe")];
+        assert_eq!(layout(vec![win(1, "", r"c:\talk\app-1.0\talk.exe")], &pins).len(), 1);
+        assert_eq!(layout(vec![win(1, "", r"c:\talk\app-1.0\helper.exe")], &pins).len(), 2);
     }
 
     #[test]

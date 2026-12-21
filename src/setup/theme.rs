@@ -20,6 +20,8 @@ static LOOK: [AtomicU32; 4] = [
 ];
 // the folder in themes the icon pictures come from, empty for none
 static PACK: Mutex<String> = Mutex::new(String::new());
+// the font everything is written in, empty for the usual one
+static FONT: Mutex<String> = Mutex::new(String::new());
 
 const built_in: [(&str, &str); 6] = [
     ("Glint", include_str!("../../themes/Glint.txt")),
@@ -40,38 +42,44 @@ pub fn folder() -> Option<PathBuf> {
     Some(dir)
 }
 
-fn parse(text: &str) -> ([u32; 4], String) {
-    let (mut out, mut pack) = (usual, String::new());
+fn parse(text: &str) -> ([u32; 4], String, String) {
+    let (mut out, mut pack, mut font) = (usual, String::new(), String::new());
     for line in text.lines() {
         let Some((name, value)) = line.split_once('=') else { continue };
         if name.trim() == "icons" {
             pack = value.trim().to_string();
+        }
+        if name.trim() == "font" {
+            font = value.trim().to_string();
         }
         let i = names.iter().position(|n| *n == name.trim());
         if let (Some(i), Ok(v)) = (i, value.trim().parse::<u32>()) {
             out[i] = v.min(100);
         }
     }
-    (out, pack)
+    (out, pack, font)
 }
 
-fn now() -> ([u32; 4], String) {
+fn now() -> ([u32; 4], String, String) {
     let pack = PACK.lock().map(|p| p.clone()).unwrap_or_default();
-    ([0, 1, 2, 3].map(|i| LOOK[i].load(Ordering::Relaxed)), pack)
+    ([0, 1, 2, 3].map(|i| LOOK[i].load(Ordering::Relaxed)), pack, font())
 }
 
 fn text() -> String {
-    let (now, pack) = now();
+    let (now, pack, font) = now();
     let mut out: String = (0..4).map(|i| format!("{} = {}\n", names[i], now[i])).collect();
     if !pack.is_empty() {
         out += &format!("icons = {pack}\n");
+    }
+    if !font.is_empty() {
+        out += &format!("font = {font}\n");
     }
     out
 }
 
 // changes whenever icons need drawing again
 pub fn icon_look() -> (u32, String) {
-    let (now, pack) = now();
+    let (now, pack, _) = now();
     (now[tint], pack)
 }
 
@@ -93,6 +101,28 @@ pub fn icon(app: [&str; 2]) -> Option<Icon> {
         }
     }
     None
+}
+
+pub fn font() -> String {
+    FONT.lock().map(|f| f.clone()).unwrap_or_default()
+}
+
+// empty goes back to the usual font
+pub fn set_font(name: &str) {
+    if let Ok(mut f) = FONT.lock() {
+        *f = name.to_string();
+    }
+    save();
+}
+
+// font files dropped in the themes folder, for fonts that aren't installed
+pub fn font_files() -> Vec<PathBuf> {
+    let files = folder().and_then(|d| std::fs::read_dir(d).ok());
+    let font = |p: &PathBuf| {
+        p.extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("ttf") || e.eq_ignore_ascii_case("otf"))
+    };
+    files.into_iter().flatten().flatten().map(|f| f.path()).filter(font).collect()
 }
 
 // how far icons are turned to one color, 0 is not at all
@@ -127,12 +157,15 @@ pub fn save() {
 }
 
 fn use_text(text: &str) {
-    let (look, pack) = parse(text);
+    let (look, pack, font) = parse(text);
     for (slot, v) in LOOK.iter().zip(look) {
         slot.store(v, Ordering::Relaxed);
     }
     if let Ok(mut p) = PACK.lock() {
         *p = pack;
+    }
+    if let Ok(mut f) = FONT.lock() {
+        *f = font;
     }
 }
 
@@ -191,10 +224,12 @@ mod tests {
 
     #[test]
     fn reads_themes() {
-        let (look, pack) = parse("glass = 80\n round=10 \nblur = 999\nother = 3\nicons = Neon ");
-        assert_eq!((look, pack.as_str()), ([80, 10, 100, 0], "Neon"));
-        assert_eq!(parse("nonsense\nglass = lots"), (usual, String::new()));
-        assert_eq!(parse(built_in[0].1), (usual, String::new()));
+        let (look, pack, font) =
+            parse("glass = 80\n round=10 \nblur = 999\nother = 3\nicons = Neon \nfont = Inter");
+        assert_eq!((look, pack.as_str(), font.as_str()), ([80, 10, 100, 0], "Neon", "Inter"));
+        let none = (usual, String::new(), String::new());
+        assert_eq!(parse("nonsense\nglass = lots"), none);
+        assert_eq!(parse(built_in[0].1), none);
     }
 
     #[test]

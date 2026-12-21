@@ -7,11 +7,11 @@ use crate::commands;
 use crate::desk::{
     art_rect, back_rect, box_cell, box_size, box_tip, card_rect, card_size, check_rect,
     chevron_rect, clear_rect, collar, drawer_file, drawer_size, drawer_tip, flip_rect, flips,
-    graph_rect, groups, heading_rect, item_rect, items_visible, max_rows, max_toasts, media_button,
-    meter_w, more_rect, note_rect, output_rect, panel_h, panel_size, pearl_head, pearl_window,
-    pearl_x, power_rect, powers, row_button, row_rect, seek_rect, settings_size, slider_icon,
-    slider_row, slider_track, sliders, themes_rect, toast_rect, toast_size, tool_rect, tools,
-    BarLayout, Hit, TopLayout,
+    font_rect, graph_rect, groups, heading_rect, item_rect, items_visible, max_rows, max_toasts,
+    media_button, meter_w, more_rect, note_rect, output_rect, panel_h, panel_size, pearl_head,
+    pearl_window, pearl_x, power_rect, powers, reset_font_rect, row_button, row_rect, seek_rect,
+    settings_size, slider_icon, slider_row, slider_track, sliders, themes_rect, toast_rect,
+    toast_size, tool_rect, tools, BarLayout, Hit, TopLayout,
 };
 use crate::downloads::{self, Download, State};
 use crate::feed::{Note, Snap};
@@ -347,7 +347,88 @@ pub struct Renderer {
     icons: HashMap<String, ID2D1Bitmap>,
     // the theme's icon tint and pack, and the accent, the icons were made with
     look: ((u32, String), Option<u32>),
+    // the theme's font the text styles were made with
+    font: String,
     pub glow: f32,
+}
+
+// The theme's font, from a font file in the themes folder or one Windows has, as the
+// family, where it was found, and the family and weight for bold text. Anything else
+// gets the usual Segoe UI
+fn font(
+    dw: &IDWriteFactory,
+) -> (HSTRING, Option<IDWriteFontCollection>, HSTRING, DWRITE_FONT_WEIGHT) {
+    let usual =
+        (h!("Segoe UI").clone(), None, h!("Segoe UI Semibold").clone(), DWRITE_FONT_WEIGHT_NORMAL);
+    let want = HSTRING::from(theme::font());
+    if want.is_empty() {
+        return usual;
+    }
+    let has = |c: &IDWriteFontCollection| unsafe {
+        let (mut i, mut found) = (0, BOOL(0));
+        c.FindFamilyName(&want, &mut i, &mut found).is_ok() && found.as_bool()
+    };
+    let found = file_fonts(dw).filter(has).map(Some);
+    match found.or_else(|| windows_fonts(dw).filter(has).map(|_| None)) {
+        Some(mine) => (want.clone(), mine, want, DWRITE_FONT_WEIGHT_SEMI_BOLD),
+        None => usual,
+    }
+}
+
+// the font files dropped in the themes folder
+fn file_fonts(dw: &IDWriteFactory) -> Option<IDWriteFontCollection> {
+    unsafe {
+        let set = dw.cast::<IDWriteFactory5>().ok()?;
+        let b = set.CreateFontSetBuilder().ok()?;
+        for f in theme::font_files() {
+            if let Ok(file) = dw.CreateFontFileReference(&HSTRING::from(f.as_path()), None) {
+                let _ = b.AddFontFile(&file);
+            }
+        }
+        set.CreateFontCollectionFromFontSet(&b.CreateFontSet().ok()?).ok()?.cast().ok()
+    }
+}
+
+fn windows_fonts(dw: &IDWriteFactory) -> Option<IDWriteFontCollection> {
+    let mut c = None;
+    unsafe { dw.GetSystemFontCollection(&mut c, false).ok().and(c) }
+}
+
+// the names of every font to pick from, sorted, the dropped in ones too
+pub fn families() -> Vec<String> {
+    let Ok(dw) = (unsafe { DWriteCreateFactory::<IDWriteFactory>(DWRITE_FACTORY_TYPE_SHARED) })
+    else {
+        return Vec::new();
+    };
+    let mut out: Vec<String> = Vec::new();
+    for c in [windows_fonts(&dw), file_fonts(&dw)].into_iter().flatten() {
+        for i in 0..unsafe { c.GetFontFamilyCount() } {
+            let name = unsafe { c.GetFontFamily(i).and_then(|f| f.GetFamilyNames()) };
+            if let Ok(n) = name {
+                out.extend(english(&n));
+            }
+        }
+    }
+    // the @ ones are the same fonts turned sideways for vertical writing
+    out.retain(|n| !n.starts_with('@'));
+    out.sort_by_key(|n| n.to_lowercase());
+    out.dedup();
+    out
+}
+
+// a font's name in English when it has one, or else its first
+fn english(names: &IDWriteLocalizedStrings) -> Option<String> {
+    unsafe {
+        let (mut i, mut found) = (0, BOOL(0));
+        let _ = names.FindLocaleName(w!("en-us"), &mut i, &mut found);
+        if !found.as_bool() {
+            i = 0;
+        }
+        let n = names.GetStringLength(i).ok()? as usize;
+        let mut b = vec![0u16; n + 1];
+        names.GetString(i, &mut b).ok()?;
+        Some(String::from_utf16_lossy(&b[..n]))
+    }
 }
 
 fn dark() -> [(f32, u32, f32); 2] {
@@ -407,11 +488,17 @@ impl Renderer {
             };
             let rt = factory.CreateDCRenderTarget(&props)?;
             let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
-            let make = |font: PCWSTR, size: f32, align| -> Result<IDWriteTextFormat> {
+            let (family, mine, strong, weight) = font(&dw);
+            let make_in = |font: PCWSTR,
+                           mine: Option<&IDWriteFontCollection>,
+                           weight,
+                           size: f32,
+                           align|
+             -> Result<IDWriteTextFormat> {
                 let f = dw.CreateTextFormat(
                     font,
-                    None,
-                    DWRITE_FONT_WEIGHT_NORMAL,
+                    mine,
+                    weight,
                     DWRITE_FONT_STYLE_NORMAL,
                     DWRITE_FONT_STRETCH_NORMAL,
                     size,
@@ -428,28 +515,37 @@ impl Renderer {
                 f.SetTrimming(&trim, &sign)?;
                 Ok(f)
             };
-            let ui = w!("Segoe UI");
-            let body = make(ui, 11.0, DWRITE_TEXT_ALIGNMENT_LEADING)?;
+            let make =
+                |font, size, align| make_in(font, None, DWRITE_FONT_WEIGHT_NORMAL, size, align);
+            let ui = PCWSTR(family.as_ptr());
+            let text =
+                |size, align| make_in(ui, mine.as_ref(), DWRITE_FONT_WEIGHT_NORMAL, size, align);
+            let strong = |size| {
+                let at = DWRITE_TEXT_ALIGNMENT_LEADING;
+                make_in(PCWSTR(strong.as_ptr()), mine.as_ref(), weight, size, at)
+            };
+            let body = text(11.0, DWRITE_TEXT_ALIGNMENT_LEADING)?;
             body.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP)?;
             body.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)?;
             Ok(Self {
                 rt,
                 body,
-                clock: make(ui, 12.0, DWRITE_TEXT_ALIGNMENT_LEADING)?,
-                label_left: make(ui, 11.5, DWRITE_TEXT_ALIGNMENT_LEADING)?,
-                title: make(w!("Segoe UI Semibold"), 12.0, DWRITE_TEXT_ALIGNMENT_LEADING)?,
-                search: make(ui, 13.0, DWRITE_TEXT_ALIGNMENT_LEADING)?,
-                label: make(ui, 12.0, DWRITE_TEXT_ALIGNMENT_CENTER)?,
-                status: make(ui, 11.0, DWRITE_TEXT_ALIGNMENT_TRAILING)?,
+                clock: text(12.0, DWRITE_TEXT_ALIGNMENT_LEADING)?,
+                label_left: text(11.5, DWRITE_TEXT_ALIGNMENT_LEADING)?,
+                title: strong(12.0)?,
+                search: text(13.0, DWRITE_TEXT_ALIGNMENT_LEADING)?,
+                label: text(12.0, DWRITE_TEXT_ALIGNMENT_CENTER)?,
+                status: text(11.0, DWRITE_TEXT_ALIGNMENT_TRAILING)?,
                 glyph: make(w!("Segoe MDL2 Assets"), 12.0, DWRITE_TEXT_ALIGNMENT_CENTER)?,
                 big_glyph: make(w!("Segoe MDL2 Assets"), 22.0, DWRITE_TEXT_ALIGNMENT_CENTER)?,
-                heading: make(w!("Segoe UI Semibold"), 18.0, DWRITE_TEXT_ALIGNMENT_LEADING)?,
-                day: make(ui, 10.0, DWRITE_TEXT_ALIGNMENT_CENTER)?,
-                big: make(ui, 17.0, DWRITE_TEXT_ALIGNMENT_CENTER)?,
+                heading: strong(18.0)?,
+                day: text(10.0, DWRITE_TEXT_ALIGNMENT_CENTER)?,
+                big: text(17.0, DWRITE_TEXT_ALIGNMENT_CENTER)?,
                 emoji: make(w!("Segoe UI Emoji"), 24.0, DWRITE_TEXT_ALIGNMENT_CENTER)?,
                 tiny: make(w!("Segoe MDL2 Assets"), 8.0, DWRITE_TEXT_ALIGNMENT_CENTER)?,
                 icons: HashMap::new(),
                 look: (theme::icon_look(), accent(0.5)),
+                font: theme::font(),
                 glow: 1.0,
             })
         }
@@ -564,6 +660,11 @@ impl Renderer {
             if look != self.look {
                 self.icons.clear();
                 self.look = look;
+            }
+            if theme::font() != self.font {
+                let glow = self.glow;
+                *self = Self::new()?;
+                self.glow = glow;
             }
             let bounds = RECT { left: 0, top: 0, right: s.w, bottom: s.h };
             self.rt.BindDC(s.dc, &bounds)?;
@@ -1443,8 +1544,27 @@ impl Renderer {
                 }
                 let part = |x: f32, w: f32| rc(c.left + x, c.top, w, 33.0);
                 r.text("\u{E790}", &r.glyph, part(4.0, 26.0), 0xFFFFFF, 0.95)?;
-                r.text("Themes", &r.search, part(34.0, 160.0), 0xFFFFFF, 0.95)?;
-                r.text("\u{E76C}", &r.glyph, part(c.right - c.left - 28.0, 28.0), 0xFFFFFF, 0.9)?;
+                r.text("Themes", &r.search, part(32.0, c.right - c.left - 34.0), 0xFFFFFF, 0.95)?;
+
+                let c = font_rect();
+                r.fill_grad(c, 6.0, &[(0.0, 0x000000, 0.26), (1.0, 0x000000, 0.16)])?;
+                if hover == Some(Hit::Goto(Page::Fonts)) {
+                    r.hover_light(c, 0.6)?;
+                }
+                let part = |x: f32, w: f32| rc(c.left + x, c.top, w, 33.0);
+                let name = Some(theme::font()).filter(|f| !f.is_empty());
+                r.text("\u{E8D2}", &r.glyph, part(4.0, 26.0), 0xFFFFFF, 0.95)?;
+                // the font in use stands in for the word Font, it's more use to see
+                let shown = name.as_deref().unwrap_or("Segoe UI");
+                r.text(shown, &r.search, part(32.0, c.right - c.left - 36.0), 0xFFFFFF, 0.95)?;
+                // there's nothing to reset while it's the usual font
+                let alpha = if name.is_some() { 1.0 } else { 0.4 };
+                let c = reset_font_rect();
+                r.fill_grad(c, 6.0, &[(0.0, 0x000000, 0.26), (1.0, 0x000000, 0.16)])?;
+                if hover == Some(Hit::ResetFont) {
+                    r.hover_light(c, 0.6)?;
+                }
+                r.text("Reset", &r.label, c, 0xFFFFFF, 0.95 * alpha)?;
             }
             if page != Page::Main {
                 return Ok(());

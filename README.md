@@ -17,11 +17,12 @@ A glassy taskbar, top bar and app launcher for Windows, written in Rust. It repl
 - **Desktop widgets:** a clock, what's playing and the weather. Turn on the ones you want in Settings, Look. Type "weather Paris" in the launcher to pick a place, and drag them where you like.
 - **Themes:** small text files. Make one with the sliders in Settings, Look, or put one you got from someone in `%APPDATA%\Glint\themes`. Icon tint turns app icons toward one color.
 - **Icon packs:** put a folder of `.png` or `.ico` files in the themes folder and add `icons = <folder name>` to a theme. Name each picture after the program (`firefox.png`) or the app (`Calculator.png`). Apps without a picture keep their usual icon.
+- **Fonts:** pick one in Settings, Look, and Reset goes back to the usual font. Use the arrow keys and Enter in the list, or type a name to jump to it. A `.ttf` or `.otf` file dropped in the themes folder shows up there too, and themes can carry one with `font = <name>`.
 - **Settings:** volume and where sound plays, brightness, Wi-Fi, Bluetooth with battery levels, keep awake, a warning when an app hogs the processor or memory or stops responding, Ctrl+Alt+End to end the app in front, network speed, TCP connections, interface size, title bar color and a few Windows toggles.
 
 ## Install
 
-Download `glint.exe` from [Releases](https://github.com/midROFL/glint/releases) and run it. It moves itself out of your downloads into your user folder and installs for you only, so it doesn't need administrator rights. Remove it again in Windows Settings, under installed apps.
+Download `glint.exe` from [Releases](https://github.com/midROFL/glint/releases) and run it. It moves itself out of your downloads into your user folder and installs for you only, so it doesn't need administrator rights. Remove it again in Windows Settings, under installed apps. If Glint ever closes or crashes, press Win+R and type `glint` to start it again.
 
 Windows may warn that it doesn't know the app, since it isn't signed.
 
