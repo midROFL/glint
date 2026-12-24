@@ -1,0 +1,11 @@
+glass = 95
+round = 50
+blur = 70
+ink = F4F0FF
+shade = 000000
+panel = 0E0A16 050308
+lit = FF2BD6
+glow = 00E5FF
+neon = 70
+gloss = 25
+wash = 0

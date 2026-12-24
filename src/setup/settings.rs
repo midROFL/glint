@@ -19,7 +19,7 @@ use windows::Win32::System::Registry::*;
 use windows::Win32::UI::Shell::{SHChangeNotify, SHCNE_ASSOCCHANGED, SHCNF_IDLIST};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-pub const max_sliders: usize = 7;
+pub const max_sliders: usize = 11;
 pub const VOLUME: usize = 0;
 pub const BRIGHTNESS: usize = 1;
 pub const TICK: usize = 2;
@@ -28,8 +28,15 @@ pub const SCALE: usize = 3;
 pub const GLASS: usize = 4;
 pub const ROUND: usize = 5;
 pub const BLUR: usize = 6;
-pub const slider_glyphs: [&str; max_sliders] =
-    ["\u{E767}", "\u{E706}", "\u{E8D6}", "\u{E71E}", "\u{E790}", "\u{E71A}", "\u{E7B3}"];
+// and these to its style, on the Effects page
+pub const SHINE: usize = 7;
+pub const METAL: usize = 8;
+pub const NEON: usize = 9;
+pub const WASH: usize = 10;
+pub const slider_glyphs: [&str; max_sliders] = [
+    "\u{E767}", "\u{E706}", "\u{E8D6}", "\u{E71E}", "\u{E790}", "\u{E71A}", "\u{E7B3}", "\u{E7E6}",
+    "\u{E90F}", "\u{E945}", "\u{E771}",
+];
 pub const slider_names: [&str; max_sliders] = [
     "Volume",
     "Brightness",
@@ -38,9 +45,13 @@ pub const slider_names: [&str; max_sliders] = [
     "Glass darkness",
     "Round corners",
     "Blur",
+    "Shine",
+    "Brushed metal",
+    "Neon glow",
+    "Color wash",
 ];
 
-pub const max_toggles: usize = 30;
+pub const max_toggles: usize = 32;
 pub const WIFI: usize = 0;
 pub const BLUETOOTH: usize = 1;
 pub const MIC: usize = 2;
@@ -73,6 +84,8 @@ pub const QUIT: usize = 26;
 pub const SHELF: usize = 27;
 pub const DESKTOPS: usize = 28;
 pub const NET: usize = 29;
+pub const SNOW: usize = 30;
+pub const FLIES: usize = 31;
 
 pub const toggle_look: [(&str, &str); max_toggles] = [
     ("\u{E701}", "Wi-Fi"),
@@ -105,6 +118,8 @@ pub const toggle_look: [(&str, &str); max_toggles] = [
     ("\u{E7B8}", "File drawer"),
     ("\u{E7C4}", "Desktops"),
     ("\u{E8AB}", "Network speed"),
+    ("\u{E9CA}", "Snow"),
+    ("\u{E82F}", "Fireflies"),
 ];
 
 static AWAKE_ON: AtomicBool = AtomicBool::new(false);
@@ -357,6 +372,8 @@ fn read() -> State {
     s.toggles[DESKTOPS] = Some(config::DESKTOPS.get());
     s.toggles[NET] = Some(config::NET.get());
     s.toggles[METERS] = Some(config::METERS.get());
+    s.toggles[SNOW] = Some(config::SNOW.get());
+    s.toggles[FLIES] = Some(config::FIREFLIES.get());
     s.sliders[GLASS..].copy_from_slice(&theme::sliders());
     s
 }
@@ -468,7 +485,8 @@ mod tests {
             Cmd::Slide(VOLUME, 0.9),
             Cmd::Slide(BRIGHTNESS, 0.5),
         ]);
-        assert_eq!(latest, [Some(0.9), Some(0.5), None, None, None, None, None]);
+        assert_eq!(latest[..2], [Some(0.9), Some(0.5)]);
+        assert!(latest[2..].iter().all(Option::is_none));
         assert_eq!(rest.len(), 1);
     }
 }

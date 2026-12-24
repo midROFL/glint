@@ -36,6 +36,10 @@ pub enum Page {
     Main,
     Options,
     Look,
+    // the switches that used to crowd Look, one page each
+    Effects,
+    Bar,
+    Desktop,
     Themes,
     Fonts,
     Wifi,
@@ -48,7 +52,10 @@ pub enum Page {
 impl Page {
     // the ones with sliders and switches instead of a list
     pub fn is_form(self) -> bool {
-        matches!(self, Page::Main | Page::Options | Page::Look)
+        matches!(
+            self,
+            Page::Main | Page::Options | Page::Look | Page::Effects | Page::Bar | Page::Desktop
+        )
     }
 
     pub fn title(self) -> &'static str {
@@ -56,6 +63,9 @@ impl Page {
             Page::Main => "Settings",
             Page::Options => "Options",
             Page::Look => "Look",
+            Page::Effects => "Effects",
+            Page::Bar => "Taskbar",
+            Page::Desktop => "Desktop",
             Page::Themes => "Themes",
             Page::Fonts => "Font",
             Page::Wifi => "Wi-Fi",
@@ -70,6 +80,9 @@ impl Page {
         match self {
             Page::Main | Page::Options => "ms-settings:",
             Page::Look | Page::Themes => "ms-settings:personalization",
+            Page::Effects => "ms-settings:colors",
+            Page::Bar => "ms-settings:taskbar",
+            Page::Desktop => "ms-settings:personalization-background",
             Page::Fonts => "ms-settings:fonts",
             Page::Wifi => "ms-settings:network-wifi",
             Page::Bluetooth => "ms-settings:bluetooth",
@@ -823,7 +836,12 @@ pub fn watch(tx: Sender<Feed>, target: isize) -> Sender<Ask> {
                 Err(RecvTimeoutError::Disconnected) => return,
             }
             let mut info = match page {
-                Page::Main | Page::Options | Page::Look => continue,
+                Page::Main
+                | Page::Options
+                | Page::Look
+                | Page::Effects
+                | Page::Bar
+                | Page::Desktop => continue,
                 Page::Themes => themes(),
                 Page::Fonts => fonts(),
                 Page::Sound => outputs(),

@@ -3,7 +3,7 @@
 use crate::apps::{self, Icon};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, RwLock};
 
 const names: [&str; 4] = ["glass", "round", "blur", "tint"];
 const glass: usize = 0;
@@ -23,13 +23,49 @@ static PACK: Mutex<String> = Mutex::new(String::new());
 // the font everything is written in, empty for the usual one
 static FONT: Mutex<String> = Mutex::new(String::new());
 
-const built_in: [(&str, &str); 6] = [
+// A style is what the look is made of beyond the sliders: its colors, how shiny it
+// is, and extras like a neon edge or brushed metal. Amounts are percent
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Style {
+    // what white and black turn into, so text and shadows can take the style's colors
+    pub ink: u32,
+    pub shade: u32,
+    // the panel from top to bottom
+    pub panel: (u32, u32),
+    // its own color instead of the wallpaper's, for lit and picked things
+    pub lit: Option<u32>,
+    // the glowing edge, in lit when it has no color of its own
+    pub glow: Option<u32>,
+    pub neon: u32,
+    pub gloss: u32,
+    pub streaks: u32,
+    // how much the panels take on the color
+    pub wash: u32,
+}
+
+pub const plain: Style = Style {
+    ink: 0xFFFFFF,
+    shade: 0x000000,
+    panel: (0x3C3C3C, 0x202020),
+    lit: None,
+    glow: None,
+    neon: 0,
+    gloss: 100,
+    streaks: 0,
+    wash: 100,
+};
+static STYLE: RwLock<Style> = RwLock::new(plain);
+
+const built_in: [(&str, &str); 9] = [
     ("Glint", include_str!("../../themes/Glint.txt")),
     ("Clear", include_str!("../../themes/Clear.txt")),
     ("Smoke", include_str!("../../themes/Smoke.txt")),
     ("Soft", include_str!("../../themes/Soft.txt")),
     ("Sharp", include_str!("../../themes/Sharp.txt")),
     ("Mono", include_str!("../../themes/Mono.txt")),
+    ("Night club", include_str!("../../themes/Night club.txt")),
+    ("Metal", include_str!("../../themes/Metal.txt")),
+    ("Mech", include_str!("../../themes/Mech.txt")),
 ];
 
 fn home() -> Option<PathBuf> {
@@ -60,6 +96,81 @@ fn parse(text: &str) -> ([u32; 4], String, String) {
     (out, pack, font)
 }
 
+fn hex(v: &str) -> Option<u32> {
+    u32::from_str_radix(v.trim().trim_start_matches('#'), 16).ok().filter(|c| *c <= 0xFFFFFF)
+}
+
+fn parse_style(text: &str) -> Style {
+    let mut s = plain;
+    for line in text.lines() {
+        let Some((name, v)) = line.split_once('=') else { continue };
+        let amount = || v.trim().parse::<u32>().ok().map(|n| n.min(100));
+        match name.trim() {
+            "ink" => s.ink = hex(v).unwrap_or(s.ink),
+            "shade" => s.shade = hex(v).unwrap_or(s.shade),
+            "panel" => {
+                let mut c = v.split([' ', ',']).filter_map(hex);
+                if let Some(top) = c.next() {
+                    s.panel = (top, c.next().unwrap_or(top));
+                }
+            }
+            "lit" => s.lit = hex(v).or(s.lit),
+            "glow" => s.glow = hex(v).or(s.glow),
+            "neon" => s.neon = amount().unwrap_or(s.neon),
+            "gloss" => s.gloss = amount().unwrap_or(s.gloss),
+            "streaks" => s.streaks = amount().unwrap_or(s.streaks),
+            "wash" => s.wash = amount().unwrap_or(s.wash),
+            _ => {}
+        }
+    }
+    s
+}
+
+// only what differs from the plain look, so plain themes stay short
+fn style_text(s: &Style) -> String {
+    let mut out = String::new();
+    let mut put = |name: &str, v: String| out += &format!("{name} = {v}\n");
+    if s.ink != plain.ink {
+        put("ink", format!("{:06X}", s.ink));
+    }
+    if s.shade != plain.shade {
+        put("shade", format!("{:06X}", s.shade));
+    }
+    if s.panel != plain.panel {
+        put("panel", format!("{:06X} {:06X}", s.panel.0, s.panel.1));
+    }
+    if let Some(c) = s.lit {
+        put("lit", format!("{c:06X}"));
+    }
+    if let Some(c) = s.glow {
+        put("glow", format!("{c:06X}"));
+    }
+    for (name, v, was) in [
+        ("neon", s.neon, plain.neon),
+        ("gloss", s.gloss, plain.gloss),
+        ("streaks", s.streaks, plain.streaks),
+        ("wash", s.wash, plain.wash),
+    ] {
+        if v != was {
+            put(name, v.to_string());
+        }
+    }
+    out
+}
+
+pub fn style() -> Style {
+    STYLE.read().map(|s| *s).unwrap_or(plain)
+}
+
+// every color passes through here on its way to the screen
+pub fn recolor(rgb: u32) -> u32 {
+    match rgb {
+        0xFFFFFF => style().ink,
+        0x000000 => style().shade,
+        _ => rgb,
+    }
+}
+
 fn now() -> ([u32; 4], String, String) {
     let pack = PACK.lock().map(|p| p.clone()).unwrap_or_default();
     ([0, 1, 2, 3].map(|i| LOOK[i].load(Ordering::Relaxed)), pack, font())
@@ -74,7 +185,7 @@ fn text() -> String {
     if !font.is_empty() {
         out += &format!("font = {font}\n");
     }
-    out
+    out + &style_text(&style())
 }
 
 // changes whenever icons need drawing again
@@ -138,8 +249,35 @@ pub fn set(i: usize, v: f32) {
     LOOK[i].store((v * 100.0).round() as u32, Ordering::Relaxed);
 }
 
-pub fn sliders() -> [Option<f32>; 3] {
-    [0, 1, 2].map(|i| Some(get(i)))
+// the look's three, then the style's amounts
+pub fn sliders() -> [Option<f32>; 7] {
+    let s = style();
+    let amount = |n: u32| Some(n as f32 / 100.0);
+    [
+        Some(get(0)),
+        Some(get(1)),
+        Some(get(2)),
+        amount(s.gloss),
+        amount(s.streaks),
+        amount(s.neon),
+        amount(s.wash),
+    ]
+}
+
+// in the same order as sliders
+pub fn set_slider(i: usize, v: f32) {
+    if i < 3 {
+        return set(i, v);
+    }
+    let n = (v * 100.0).round() as u32;
+    if let Ok(mut s) = STYLE.write() {
+        match i {
+            3 => s.gloss = n,
+            4 => s.streaks = n,
+            5 => s.neon = n,
+            _ => s.wash = n,
+        }
+    }
 }
 
 pub fn set_tint(on: bool) {
@@ -164,8 +302,12 @@ fn use_text(text: &str) {
     if let Ok(mut p) = PACK.lock() {
         *p = pack;
     }
-    if let Ok(mut f) = FONT.lock() {
+    // a theme without a font keeps the one that was picked
+    if let (false, Ok(mut f)) = (font.is_empty(), FONT.lock()) {
         *f = font;
+    }
+    if let Ok(mut s) = STYLE.write() {
+        *s = parse_style(text);
     }
 }
 
@@ -175,7 +317,9 @@ pub fn apply(text: &str) {
 }
 
 pub fn in_use(text: &str) -> bool {
-    parse(text) == now()
+    let ((look, pack, font), (now, now_pack, now_font)) = (parse(text), now());
+    let same_font = font.is_empty() || font == now_font;
+    look == now && pack == now_pack && same_font && parse_style(text) == style()
 }
 
 // name and text
@@ -230,6 +374,17 @@ mod tests {
         let none = (usual, String::new(), String::new());
         assert_eq!(parse("nonsense\nglass = lots"), none);
         assert_eq!(parse(built_in[0].1), none);
+    }
+
+    #[test]
+    fn styles_survive_saving() {
+        for (_, text) in built_in {
+            let s = parse_style(text);
+            assert_eq!(parse_style(&style_text(&s)), s);
+        }
+        let s = parse_style("panel = #102030\nlit = nope\nneon = 400\nink = 1234567");
+        assert_eq!((s.panel, s.lit, s.neon, s.ink), ((0x102030, 0x102030), None, 100, plain.ink));
+        assert_eq!(parse_style(built_in[0].1), plain);
     }
 
     #[test]

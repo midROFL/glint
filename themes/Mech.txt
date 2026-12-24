@@ -1,0 +1,10 @@
+glass = 90
+round = 0
+blur = 30
+ink = ECEDEA
+shade = 0A0B0C
+panel = 3A3E42 1B1D20
+lit = FFA000
+neon = 30
+gloss = 20
+wash = 0

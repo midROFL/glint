@@ -7,9 +7,9 @@ use crate::pins::{self, BarItem, Pin};
 use crate::render::*;
 use crate::settings::{
     self, Cmd, ACCEL, AUTOSTART, AWAKE, BLUETOOTH, BLUR, BRIGHTNESS, CLIPS, CLOCK, DARK, DESKTOPS,
-    EXTENSIONS, FROZEN, GAME, GLASS, HIDDEN, HOGS, METERS, MIC, MONO, MUSIC, NET, POPUP, QUIT,
-    ROUND, SCALE, SECOND, SHELF, SNAP, START, SWITCHER, TICK, TINT, UPDATES, VOLUME, WALL, WEATHER,
-    WIFI,
+    EXTENSIONS, FLIES, FROZEN, GAME, GLASS, HIDDEN, HOGS, METAL, METERS, MIC, MONO, MUSIC, NEON,
+    NET, POPUP, QUIT, ROUND, SCALE, SECOND, SHELF, SHINE, SNAP, SNOW, SWITCHER, TICK, TINT,
+    UPDATES, VOLUME, WALL, WASH, WEATHER, WIFI,
 };
 use crate::thumbs::{self, Thumbs};
 use crate::tray::{self, TrayIcon};
@@ -27,6 +27,7 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::*;
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::Ole::OleInitialize;
+use windows::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::*;
@@ -79,6 +80,7 @@ pub enum Hit {
     Goto(Page),
     Back,
     ResetFont,
+    Menu(usize),
     Item(usize),
     Download(usize),
     // a download's row, and which of its buttons
@@ -369,8 +371,7 @@ pub fn settings_size() -> (f32, f32) {
 pub fn panel_h(page: Page) -> f32 {
     match page {
         Page::Main => power_rect(0).bottom + 8.0 - pad,
-        Page::Options => group_tops(Page::Options).last().unwrap_or(&0.0) + 2.0 - pad,
-        Page::Look => themes_rect().bottom + 8.0 - pad,
+        p if p.is_form() => group_tops(p).last().unwrap_or(&0.0) + 2.0 - pad,
         _ => page_h,
     }
 }
@@ -379,28 +380,33 @@ pub fn sliders(page: Page) -> &'static [usize] {
     match page {
         Page::Main => &[VOLUME, BRIGHTNESS],
         Page::Look => &[GLASS, ROUND, BLUR],
-        _ => &[SCALE, TICK],
+        Page::Effects => &[SHINE, METAL, NEON, WASH],
+        Page::Options => &[SCALE, TICK],
+        _ => &[],
     }
 }
 
 pub fn flips(page: Page) -> &'static [usize] {
     match page {
         Page::Main => &[WIFI, BLUETOOTH, MIC, GAME, AWAKE],
-        Page::Look => {
-            &[START, SECOND, POPUP, METERS, SHELF, DESKTOPS, NET, WALL, MONO, CLOCK, WEATHER, MUSIC]
-        }
-        _ => &[
+        Page::Bar => &[SECOND, SHELF, DESKTOPS, POPUP, METERS, NET],
+        Page::Desktop => &[WALL, MONO, CLOCK, WEATHER, MUSIC, SNOW, FLIES],
+        Page::Options => &[
             AUTOSTART, UPDATES, SWITCHER, SNAP, CLIPS, TINT, HOGS, FROZEN, QUIT, DARK, ACCEL,
             EXTENSIONS, HIDDEN,
         ],
+        _ => &[],
     }
 }
 
-// Look and Options put their switches under headings, two to a row, so they don't
-// read as one long list. The counts follow the order in flips
+// The pages put their switches under headings, two to a row, so they don't read as one
+// long list. The counts follow the order in flips. Look has no switches of its own, its
+// rows hold buttons instead, one row each
 pub fn groups(page: Page) -> &'static [(&'static str, usize)] {
     match page {
-        Page::Look => &[("Taskbar and top bar", 7), ("Color", 2), ("Desktop widgets", 3)],
+        Page::Look => &[("Style", 2), ("Menu", 2), ("More", 3)],
+        Page::Bar => &[("Taskbar", 4), ("Top bar", 2)],
+        Page::Desktop => &[("Color", 2), ("Widgets", 3), ("Effects", 2)],
         Page::Options => &[("Startup", 2), ("Extras", 4), ("When it lags", 3), ("Windows", 4)],
         _ => &[],
     }
@@ -414,8 +420,10 @@ fn tile(n: usize, top: f32) -> Rc {
 
 // where each heading starts, and last, where the switches end
 fn group_tops(page: Page) -> Vec<f32> {
-    let above = if page == Page::Look { BLUR } else { TICK };
-    let mut y = slider_row(above) + 40.0;
+    let mut y = match sliders(page).last() {
+        Some(&last) => slider_row(last) + 40.0,
+        None => pad + head_h + 4.0,
+    };
     let mut tops = vec![y];
     for (g, &(_, n)) in groups(page).iter().enumerate() {
         // Check now sits after the update switch
@@ -445,7 +453,9 @@ pub fn slider_row(i: usize) -> f32 {
         VOLUME => top,
         BRIGHTNESS => top + 32.0,
         SCALE | GLASS => top + 16.0,
-        BLUR => top + 112.0,
+        BLUR | NEON => top + 112.0,
+        SHINE => top + 16.0,
+        WASH => top + 160.0,
 
         _ => top + 64.0,
     }
@@ -463,7 +473,9 @@ pub fn flip_rect(i: usize) -> Rc {
     if let Some(n) = flips(Page::Main).iter().position(|&f| f == i) {
         return tile(n, slider_row(BRIGHTNESS) + 40.0);
     }
-    let page = if flips(Page::Look).contains(&i) { Page::Look } else { Page::Options };
+    let Some(page) = forms.into_iter().find(|p| flips(*p).contains(&i)) else {
+        return rc(0.0, 0.0, 0.0, 0.0);
+    };
     let mut n = flips(page).iter().position(|&f| f == i).unwrap_or(0);
     let tops = group_tops(page);
     for (g, &(_, count)) in groups(page).iter().enumerate() {
@@ -475,12 +487,19 @@ pub fn flip_rect(i: usize) -> Rc {
     rc(0.0, 0.0, 0.0, 0.0)
 }
 
-pub fn themes_rect() -> Rc {
-    let end = group_tops(Page::Look).last().copied().unwrap_or(0.0);
-    rc(pad + 8.0, end + 4.0, 92.0, 33.0)
+pub const forms: [Page; 6] =
+    [Page::Main, Page::Options, Page::Look, Page::Effects, Page::Bar, Page::Desktop];
+
+// the Look rows, under their headings
+fn look_row(g: usize) -> f32 {
+    group_tops(Page::Look)[g] + 22.0
 }
 
-// Themes, the font and Reset share a row, there's no room on the page for another
+pub fn themes_rect() -> Rc {
+    rc(pad + 8.0, look_row(0), 92.0, 33.0)
+}
+
+// Themes, the font and Reset share a row
 pub fn font_rect() -> Rc {
     let t = themes_rect();
     Rc { left: t.right + 6.0, right: reset_font_rect().left - 6.0, ..t }
@@ -489,6 +508,25 @@ pub fn font_rect() -> Rc {
 pub fn reset_font_rect() -> Rc {
     let t = themes_rect();
     Rc { left: pad + set_w - 8.0 - 58.0, right: pad + set_w - 8.0, ..t }
+}
+
+pub const menus: [(&str, &str); 2] = [("\u{E80A}", "Panel"), ("\u{E700}", "Start")];
+
+// the launcher shape: a panel or the start menu
+pub fn menu_rect(n: usize) -> Rc {
+    let w = (set_w - 16.0 - 6.0) / 2.0;
+    rc(pad + 8.0 + n as f32 * (w + 6.0), look_row(1), w, 33.0)
+}
+
+pub fn menu_now() -> usize {
+    config::START.get() as usize
+}
+
+// the pages holding the switches
+pub const subpages: [Page; 3] = [Page::Effects, Page::Bar, Page::Desktop];
+
+pub fn more_page_rect(n: usize) -> Rc {
+    tile(n, look_row(2))
 }
 
 // the part of the Wi-Fi and Bluetooth switches that opens their page
@@ -708,6 +746,8 @@ pub struct AppInfo {
     pin: Option<(String, String)>,
     ids: Vec<String>,
     exe: String,
+    // the program itself, for its folder, even while only the pin is there
+    place: String,
     sound: Option<Sound>,
 }
 
@@ -726,8 +766,47 @@ impl AppInfo {
             wins: item.wins.iter().map(|w| w.hwnd).collect(),
             pin: item.pin.map(|p| (p.key.clone(), p.target.clone())),
             ids,
+            place: if exe.is_empty() {
+                item.pin.map(|p| p.exe.clone()).unwrap_or_default()
+            } else {
+                exe.clone()
+            },
             exe,
             sound: sound_of(item, sounds).cloned(),
+        }
+    }
+
+    // store apps and Windows' own can't be started as administrator this way
+    fn admin_target(&self) -> Option<String> {
+        let pinned = self.pin.as_ref().map(|p| p.1.clone()).filter(|t| !t.starts_with("shell:"));
+        let own = |p: &String| !p.is_empty() && !p.contains("\\windowsapps\\");
+        pinned.or(Some(self.exe.clone())).filter(own)
+    }
+
+    // ends every process with a window here, but never Explorer, which is the desktop too
+    fn end_task(&self) {
+        if self.exe.ends_with("\\windows\\explorer.exe") {
+            return;
+        }
+        let mut pids: Vec<u32> = self
+            .wins
+            .iter()
+            .map(|&h| {
+                let mut pid = 0;
+                unsafe { GetWindowThreadProcessId(HWND(h as *mut _), Some(&mut pid)) };
+                pid
+            })
+            .filter(|&p| p != 0 && p != std::process::id())
+            .collect();
+        pids.sort_unstable();
+        pids.dedup();
+        for pid in pids {
+            unsafe {
+                if let Ok(p) = OpenProcess(PROCESS_TERMINATE, false, pid) {
+                    let _ = TerminateProcess(p, 1);
+                    let _ = CloseHandle(p);
+                }
+            }
         }
     }
 
@@ -1194,7 +1273,7 @@ impl Desk {
         }
         self.state.sliders[i] = Some(v);
         if i >= GLASS {
-            theme::set(i - GLASS, v);
+            theme::set_slider(i - GLASS, v);
             self.draw_bars();
         } else if i == TICK {
             sound::set_level(v);
@@ -1225,7 +1304,10 @@ impl Desk {
     }
 
     fn back(&mut self) {
-        let look = matches!(self.page, Page::Themes | Page::Fonts);
+        let look = matches!(
+            self.page,
+            Page::Themes | Page::Fonts | Page::Effects | Page::Bar | Page::Desktop
+        );
         self.go(if look { Page::Look } else { Page::Main });
     }
 
@@ -2224,6 +2306,14 @@ impl Desk {
             if self.page == Page::Look && hit(&reset_font_rect(), x, y) {
                 return Some(Hit::ResetFont);
             }
+            if self.page == Page::Look {
+                if let Some(n) = (0..menus.len()).find(|&n| hit(&menu_rect(n), x, y)) {
+                    return Some(Hit::Menu(n));
+                }
+                if let Some(n) = (0..subpages.len()).find(|&n| hit(&more_page_rect(n), x, y)) {
+                    return Some(Hit::Goto(subpages[n]));
+                }
+            }
             if self.page == Page::Main {
                 if hit(&output_rect(), x, y) {
                     return Some(Hit::Goto(Page::Sound));
@@ -2375,10 +2465,6 @@ impl Desk {
                     }
                     return Some(Act::Pick);
                 }
-                if i == START {
-                    config::START.set(on);
-                    return None;
-                }
                 if i == AWAKE {
                     settings::keep_awake(on);
                     return None;
@@ -2417,6 +2503,10 @@ impl Desk {
                     self.draw_bar();
                     return None;
                 }
+                if i == SNOW || i == FLIES {
+                    [&config::SNOW, &config::FIREFLIES][i - SNOW].set(on);
+                    return None;
+                }
                 if i >= CLOCK {
                     widgets::set(i - CLOCK, on);
                     return None;
@@ -2442,6 +2532,11 @@ impl Desk {
             }
             Hit::ResetFont => {
                 self.set_font("");
+                None
+            }
+            Hit::Menu(n) => {
+                config::START.set(n == 1);
+                self.draw_settings();
                 None
             }
             Hit::Back => {
@@ -3058,14 +3153,32 @@ pub fn run(act: Option<Act>) {
                 list.push((0, PCWSTR::null()));
             }
             list.push((3, if app.wins.is_empty() { w!("Open") } else { w!("New window") }));
+            let admin = app.admin_target();
+            if admin.is_some() {
+                list.push((6, w!("Run as administrator")));
+            }
+            if !app.place.is_empty() && !app.place.contains("\\windowsapps\\") {
+                list.push((7, w!("Open file location")));
+            }
+            list.push((0, PCWSTR::null()));
             if let Some(s) = &app.sound {
                 list.push((4, if s.muted { w!("Unmute") } else { w!("Mute") }));
             }
+            // an open app that isn't pinned yet, by the id the launcher knows it by
+            let pin_id = match app.pin {
+                Some(_) => None,
+                None => app.ids.iter().find(|id| pins::identify(id).is_some()).cloned(),
+            };
             if app.pin.is_some() {
                 list.push((2, w!("Remove from taskbar")));
+            } else if pin_id.is_some() {
+                list.push((5, w!("Pin to taskbar")));
             }
             if !app.wins.is_empty() {
                 list.push((1, PCWSTR(close.as_ptr())));
+                if !app.exe.ends_with("\\windows\\explorer.exe") {
+                    list.push((8, w!("End task")));
+                }
             }
             match menu(bar, &list) {
                 1 => app.wins.iter().for_each(|&h| run(Some(Act::Close(h)))),
@@ -3074,6 +3187,18 @@ pub fn run(act: Option<Act>) {
                         pins::change(pins::Change::Remove(key));
                     }
                 }
+                5 => {
+                    if let Some(id) = pin_id {
+                        pins::change(pins::Change::Add(id));
+                    }
+                }
+                6 => {
+                    if let Some(t) = admin {
+                        apps::open_as_admin(&t);
+                    }
+                }
+                7 => downloads::show_in_folder(&app.place),
+                8 => app.end_task(),
                 3 => app.open_new(),
                 4 => {
                     if let Some(s) = app.sound {
@@ -3593,11 +3718,13 @@ mod tests {
 
     #[test]
     fn settings_parts_never_overlap() {
-        for page in [Page::Main, Page::Options, Page::Look] {
+        for page in forms {
             let mut all = vec![more_rect()];
             all.extend(sliders(page).iter().flat_map(|&i| [slider_icon(i), slider_track(i)]));
             if page == Page::Look {
                 all.extend([themes_rect(), font_rect(), reset_font_rect()]);
+                all.extend((0..menus.len()).map(menu_rect));
+                all.extend((0..subpages.len()).map(more_page_rect));
             }
             all.extend(flips(page).iter().map(|&i| flip_rect(i)));
             all.extend((0..groups(page).len()).map(|g| heading_rect(page, g)));
@@ -3627,8 +3754,11 @@ mod tests {
 
     #[test]
     fn every_setting_is_on_one_page() {
-        let forms = [Page::Main, Page::Options, Page::Look];
         for i in 0..max_toggles {
+            // the menu picker on Look took over this one
+            if i == settings::START {
+                continue;
+            }
             assert_eq!(forms.iter().filter(|&&p| flips(p).contains(&i)).count(), 1);
         }
         for i in 0..max_sliders {

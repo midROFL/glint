@@ -42,7 +42,8 @@ pub fn pick() -> u32 {
 
 // None means keep the ui gray
 pub fn accent(lightness: f32) -> Option<u32> {
-    let rgb = ACCENT.load(Ordering::Relaxed);
+    // a style with its own color wins over the wallpaper's
+    let rgb = crate::theme::style().lit.unwrap_or(ACCENT.load(Ordering::Relaxed));
     (rgb != unset).then(|| {
         let (h, s, _) = to_hsl(rgb);
         from_hsl(h, s, lightness)

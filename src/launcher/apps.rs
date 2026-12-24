@@ -159,6 +159,12 @@ pub fn open_with(exe: &str, path: &str) -> bool {
     r.0 as isize > 32
 }
 
+pub fn open_as_admin(target: &str) -> bool {
+    let file = HSTRING::from(target);
+    let r = unsafe { ShellExecuteW(None, w!("runas"), &file, None, None, SW_SHOWNORMAL) };
+    r.0 as isize > 32
+}
+
 pub fn launch(id: &str) -> bool {
     open(&format!("shell:AppsFolder\\{id}"))
 }

@@ -8,10 +8,11 @@ use crate::desk::{
     art_rect, back_rect, box_cell, box_size, box_tip, card_rect, card_size, check_rect,
     chevron_rect, clear_rect, collar, drawer_file, drawer_size, drawer_tip, flip_rect, flips,
     font_rect, graph_rect, groups, heading_rect, item_rect, items_visible, max_rows, max_toasts,
-    media_button, meter_w, more_rect, note_rect, output_rect, panel_h, panel_size, pearl_head,
-    pearl_window, pearl_x, power_rect, powers, reset_font_rect, row_button, row_rect, seek_rect,
-    settings_size, slider_icon, slider_row, slider_track, sliders, themes_rect, toast_rect,
-    toast_size, tool_rect, tools, BarLayout, Hit, TopLayout,
+    media_button, menu_now, menu_rect, menus, meter_w, more_page_rect, more_rect, note_rect,
+    output_rect, panel_h, panel_size, pearl_head, pearl_window, pearl_x, power_rect, powers,
+    reset_font_rect, row_button, row_rect, seek_rect, settings_size, slider_icon, slider_row,
+    slider_track, sliders, subpages, themes_rect, toast_rect, toast_size, tool_rect, tools,
+    BarLayout, Hit, TopLayout,
 };
 use crate::downloads::{self, Download, State};
 use crate::feed::{Note, Snap};
@@ -129,6 +130,7 @@ pub fn side_at(x: f32, y: f32) -> Option<Side> {
     let spots = [(shut_rect(), Side::Shut), (shut_more(), Side::More), (all_rect(), Side::All)];
     spots.into_iter().find(|(r, _)| hit(r, x, y)).map(|(_, s)| s)
 }
+
 pub fn hit(r: &Rc, x: f32, y: f32) -> bool {
     x >= r.left && x < r.right && y >= r.top && y < r.bottom
 }
@@ -433,12 +435,14 @@ fn english(names: &IDWriteLocalizedStrings) -> Option<String> {
 
 fn dark() -> [(f32, u32, f32); 2] {
     let k = theme::strength();
-    [(0.0, 0x3C3C3C, 0.46 * k), (1.0, 0x202020, (0.56 * k).min(1.0))]
+    let (top, bottom) = theme::style().panel;
+    [(0.0, top, 0.46 * k), (1.0, bottom, (0.56 * k).min(1.0))]
 }
 
 // the wallpaper's color laid over the gray glass. Dark enough for white text
 fn wash() -> Option<[(f32, u32, f32); 2]> {
-    Some([(0.0, accent(0.42)?, 0.42), (1.0, accent(0.30)?, 0.36)])
+    let k = theme::style().wash as f32 / 100.0;
+    (k > 0.0).then_some([(0.0, accent(0.42)?, 0.42 * k), (1.0, accent(0.30)?, 0.36 * k)])
 }
 
 // pulses for a while, then stays lit
@@ -453,6 +457,7 @@ fn call_light(since: Instant) -> f32 {
 }
 
 fn col(rgb: u32, a: f32) -> D2D1_COLOR_F {
+    let rgb = theme::recolor(rgb);
     D2D1_COLOR_F {
         r: ((rgb >> 16) & 255) as f32 / 255.0,
         g: ((rgb >> 8) & 255) as f32 / 255.0,
@@ -488,7 +493,7 @@ impl Renderer {
             };
             let rt = factory.CreateDCRenderTarget(&props)?;
             let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
-            let (family, mine, strong, weight) = font(&dw);
+            let (family, mine, strong_name, weight) = font(&dw);
             let make_in = |font: PCWSTR,
                            mine: Option<&IDWriteFontCollection>,
                            weight,
@@ -522,7 +527,7 @@ impl Renderer {
                 |size, align| make_in(ui, mine.as_ref(), DWRITE_FONT_WEIGHT_NORMAL, size, align);
             let strong = |size| {
                 let at = DWRITE_TEXT_ALIGNMENT_LEADING;
-                make_in(PCWSTR(strong.as_ptr()), mine.as_ref(), weight, size, at)
+                make_in(PCWSTR(strong_name.as_ptr()), mine.as_ref(), weight, size, at)
             };
             let body = text(11.0, DWRITE_TEXT_ALIGNMENT_LEADING)?;
             body.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP)?;
@@ -696,11 +701,59 @@ impl Renderer {
             };
         }
         self.frost(panel, radius, back, full)?;
+        let style = theme::style();
+        if style.streaks > 0 {
+            self.streaks(panel, radius, style.streaks as f32 / 100.0)?;
+        }
+        let g = style.gloss as f32 / 100.0;
         let gloss =
             Rc { bottom: panel.top + (panel.bottom - panel.top) * 0.42, ..inset(panel, 1.0) };
-        self.fill_grad(gloss, radius - 1.0, &[(0.0, 0xFFFFFF, 0.22), (1.0, 0xFFFFFF, 0.02)])?;
-        self.stroke(inset(panel, 1.0), radius - 1.0, 0xFFFFFF, 0.28)?;
-        self.stroke(panel, radius, 0x000000, 0.60)
+        self.fill_grad(
+            gloss,
+            radius - 1.0,
+            &[(0.0, 0xFFFFFF, 0.22 * g), (1.0, 0xFFFFFF, 0.02 * g)],
+        )?;
+        self.stroke(inset(panel, 1.0), radius - 1.0, 0xFFFFFF, 0.28 * g.max(0.3))?;
+        self.stroke(panel, radius, 0x000000, 0.60)?;
+        self.neon(panel, radius, 1.0)
+    }
+
+    // brushed metal: fine lines of light across the panel, kept inside its corners
+    fn streaks(&self, panel: Rc, radius: f32, k: f32) -> Result<()> {
+        let r = radius * theme::roundness();
+        let b = self.solid(0xFFFFFF, 1.0)?;
+        // the same lines every time, or they'd crawl whenever something redraws
+        let mut n: u32 = 7;
+        let mut y = panel.top + 1.0;
+        while y < panel.bottom - 1.0 {
+            let dy = (panel.top + r - y).max(y - (panel.bottom - r)).max(0.0);
+            let x = r - (r * r - dy * dy).max(0.0).sqrt();
+            n = n.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            let a = ((n >> 16) & 255) as f32 / 255.0;
+            let line = Rc { left: panel.left + x, top: y, right: panel.right - x, bottom: y + 1.0 };
+            unsafe {
+                b.SetOpacity(k * (0.015 + 0.09 * a * a));
+                self.rt.FillRectangle(&line, &b);
+            }
+            y += 1.5;
+        }
+        Ok(())
+    }
+
+    // the glowing edge some styles have, fading out from the shape
+    fn neon(&self, shape: Rc, radius: f32, k: f32) -> Result<()> {
+        let style = theme::style();
+        // themes without a color of their own glow in the wallpaper's
+        let c = style.glow.or(style.lit).or_else(|| accent(0.7)).unwrap_or(0xFFFFFF);
+        if style.neon == 0 {
+            return Ok(());
+        }
+        let k = k * style.neon as f32 / 100.0;
+        for i in 1..=5 {
+            let d = i as f32;
+            self.stroke(inset(shape, -d), radius + d, c, k * 0.22 * (1.0 - d / 6.0))?;
+        }
+        self.stroke(shape, radius, c, k * 0.95)
     }
 
     fn frost(
@@ -748,21 +801,26 @@ impl Renderer {
     }
 
     fn highlight(&self, tile: Rc, k: f32) -> Result<()> {
+        // without much shine the color has to carry it, so it's laid on thicker
+        let solid = 0.5 + 0.25 * (1.0 - theme::style().gloss as f32 / 100.0);
         if let (Some(a), Some(b)) = (accent(0.62), accent(0.46)) {
-            self.fill_grad(tile, 6.0, &[(0.0, a, 0.50 * k), (1.0, b, 0.50 * k)])?;
+            self.fill_grad(tile, 6.0, &[(0.0, a, solid * k), (1.0, b, solid * k)])?;
         }
+        // flat styles still need something to show what's lit
+        let g = k * (theme::style().gloss as f32 / 100.0).max(0.3);
         self.fill_grad(
             tile,
             6.0,
             &[
-                (0.0, 0xFFFFFF, 0.42 * k),
-                (0.49, 0xFFFFFF, 0.20 * k),
-                (0.51, 0xFFFFFF, 0.12 * k),
-                (1.0, 0xFFFFFF, 0.26 * k),
+                (0.0, 0xFFFFFF, 0.42 * g),
+                (0.49, 0xFFFFFF, 0.20 * g),
+                (0.51, 0xFFFFFF, 0.12 * g),
+                (1.0, 0xFFFFFF, 0.26 * g),
             ],
         )?;
-        self.stroke(inset(tile, 1.0), 5.0, 0xFFFFFF, 0.28 * k)?;
-        self.stroke(tile, 6.0, 0x000000, 0.45 * k)
+        self.stroke(inset(tile, 1.0), 5.0, 0xFFFFFF, 0.28 * g)?;
+        self.stroke(tile, 6.0, 0x000000, 0.45 * k)?;
+        self.neon(tile, 6.0, k.min(1.0))
     }
 
     fn hover_light(&self, tile: Rc, strength: f32) -> Result<()> {
@@ -1565,6 +1623,49 @@ impl Renderer {
                     r.hover_light(c, 0.6)?;
                 }
                 r.text("Reset", &r.label, c, 0xFFFFFF, 0.95 * alpha)?;
+
+                let now = menu_now();
+                for (n, &(glyph, name)) in menus.iter().enumerate() {
+                    let c = menu_rect(n);
+                    r.fill_grad(c, 6.0, &[(0.0, 0x000000, 0.26), (1.0, 0x000000, 0.16)])?;
+                    if n == now {
+                        r.highlight(c, 1.0)?;
+                    } else if hover == Some(Hit::Menu(n)) {
+                        r.hover_light(c, 0.6)?;
+                    }
+                    let a = if n == now { 1.0 } else { 0.7 };
+                    let part = |x: f32, w: f32| rc(c.left + x, c.top, w, 33.0);
+                    r.text(glyph, &r.glyph, part(4.0, 26.0), 0xFFFFFF, a)?;
+                    r.text(name, &r.search, part(32.0, c.right - c.left - 34.0), 0xFFFFFF, a)?;
+                }
+                for (n, page) in subpages.into_iter().enumerate() {
+                    let c = more_page_rect(n);
+                    r.fill_grad(c, 6.0, &[(0.0, 0x000000, 0.26), (1.0, 0x000000, 0.16)])?;
+                    if hover == Some(Hit::Goto(page)) {
+                        r.hover_light(c, 0.6)?;
+                    }
+                    let glyph = match page {
+                        Page::Effects => "\u{E945}",
+                        Page::Bar => "\u{E90E}",
+                        _ => "\u{E7F4}",
+                    };
+                    let part = |x: f32, w: f32| rc(c.left + x, c.top, w, 33.0);
+                    r.text(glyph, &r.glyph, part(4.0, 26.0), 0xFFFFFF, 0.95)?;
+                    r.text(
+                        page.title(),
+                        &r.search,
+                        part(32.0, c.right - c.left - 58.0),
+                        0xFFFFFF,
+                        0.95,
+                    )?;
+                    r.text(
+                        "\u{E76C}",
+                        &r.glyph,
+                        part(c.right - c.left - 28.0, 26.0),
+                        0xFFFFFF,
+                        0.8,
+                    )?;
+                }
             }
             if page != Page::Main {
                 return Ok(());
@@ -2199,6 +2300,22 @@ impl Renderer {
                 r.button(ask::yes_rect(), yes, &r.label, hover == Some(true))?;
             }
             r.button(ask::no_rect(), no, &r.label, hover == Some(false))
+        })
+    }
+
+    // one firefly, drawn once and then only moved and faded
+    pub fn draw_firefly(&mut self, s: &Surface, rgb: u32) -> Result<()> {
+        let c = s.w as f32 / 2.0;
+        self.frame(s, 1.0, |r| {
+            let glow = r.radial(
+                (c, c),
+                c,
+                (0.0, 0.0),
+                &[(0.0, 0xFFFDE8, 1.0), (0.12, rgb, 0.95), (0.35, rgb, 0.35), (1.0, rgb, 0.0)],
+            )?;
+            let e = D2D1_ELLIPSE { point: Vector2 { X: c, Y: c }, radiusX: c, radiusY: c };
+            unsafe { r.rt.FillEllipse(&e, &glow) };
+            Ok(())
         })
     }
 

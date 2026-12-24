@@ -147,7 +147,7 @@ fn load() -> [POINT; 3] {
 }
 
 // the window that holds the desktop icons
-fn desktop() -> Option<HWND> {
+pub fn desktop() -> Option<HWND> {
     feed::all_windows()
         .into_iter()
         .find(|&h| unsafe { FindWindowExW(Some(h), None, w!("SHELLDLL_DefView"), None).is_ok() })

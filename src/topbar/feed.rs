@@ -85,7 +85,7 @@ pub enum Step {
     Value(f32),
 }
 
-fn class_of(h: HWND) -> String {
+pub fn class_of(h: HWND) -> String {
     let mut b = [0u16; 128];
     let n = unsafe { GetClassNameW(h, &mut b) };
     String::from_utf16_lossy(&b[..n.max(0) as usize])
@@ -208,7 +208,7 @@ pub fn is_desktop(h: HWND) -> bool {
     matches!(class_of(h).as_str(), "Progman" | "WorkerW")
 }
 
-fn is_fullscreen(h: HWND) -> bool {
+pub fn is_fullscreen(h: HWND) -> bool {
     if h.is_invalid() || is_desktop(h) || class_of(h) == "XamlExplorerHostIslandWindow" {
         return false;
     }

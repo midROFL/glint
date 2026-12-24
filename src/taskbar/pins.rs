@@ -24,7 +24,7 @@ pub struct Pin {
     pub key: String,
     pub icon: Option<Arc<Icon>>,
     pub aumid: String,
-    exe: String,
+    pub exe: String,
 }
 
 impl Pin {

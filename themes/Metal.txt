@@ -1,0 +1,10 @@
+glass = 80
+round = 25
+blur = 40
+ink = F2F4F7
+shade = 0B0D10
+panel = 6E757E 2E3238
+lit = 9DB4CC
+gloss = 100
+streaks = 70
+wash = 0

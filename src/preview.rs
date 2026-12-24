@@ -280,7 +280,8 @@ pub fn desktop(dir: &str) -> Result<()> {
     r.draw_top_simple(&s, k, Some(&b), &l3, &clock)?;
     write_bmp(&format!("{dir}/top_second.bmp"), &s, &px, w, h)?;
     let sample = settings::State {
-        sliders: [0.62, 0.8, 0.4, zoom::to_slider(1.0), 0.5, 0.5, 0.5].map(Some),
+        sliders: [0.62, 0.8, 0.4, zoom::to_slider(1.0), 0.5, 0.5, 0.5, 1.0, 0.4, 0.5, 1.0]
+            .map(Some),
         muted: false,
         toggles: [
             Some(true),
@@ -313,6 +314,8 @@ pub fn desktop(dir: &str) -> Result<()> {
             Some(true),
             Some(true),
             Some(true),
+            Some(true),
+            Some(false),
         ],
     };
     use crate::ask::{ask_h, ask_w, Question};
@@ -344,7 +347,7 @@ pub fn desktop(dir: &str) -> Result<()> {
         &view,
     )?;
     write_bmp(&format!("{dir}/leave.bmp"), &s, &px, w, h)?;
-    for page in [links::Page::Main, links::Page::Options, links::Page::Look] {
+    for page in desk::forms {
         let s = size(desk::settings_size())?;
         r.draw_settings(&s, k, Some(&b), page, &sample, Some(desk::Hit::Flip(1)))?;
         write_bmp(&format!("{dir}/settings_{}.bmp", page.title()), &s, &px, w, h)?;

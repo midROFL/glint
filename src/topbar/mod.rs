@@ -1,6 +1,7 @@
 pub mod calendar;
 pub mod downloads;
 pub mod feed;
+pub mod fx;
 pub mod links;
 pub mod media;
 pub mod popup;

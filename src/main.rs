@@ -16,7 +16,7 @@ use launcher::{apps, calc, clips, commands, emoji, files, recent, search, thumbs
 use setup::{autostart, color, config, install, settings, theme, updates, zoom};
 use system::{ask, firefox, guide, hogs, hook, leave, mixer, sound};
 use taskbar::{desk, desktops, pins, second, shelf, snap, switcher, tray, winbar};
-use topbar::{calendar, downloads, feed, links, media, popup, weather, widgets};
+use topbar::{calendar, downloads, feed, fx, links, media, popup, weather, widgets};
 
 use apps::AppEntry;
 use commands::Command;
@@ -527,7 +527,7 @@ impl App {
     }
 }
 
-fn blit(hwnd: HWND, at: POINT, s: &Surface, alpha: u8) {
+pub fn blit(hwnd: HWND, at: POINT, s: &Surface, alpha: u8) {
     unsafe {
         let blend = BLENDFUNCTION {
             BlendOp: AC_SRC_OVER as u8,
@@ -736,8 +736,34 @@ fn tray_menu() {
 fn app_menu(hwnd: HWND, id: String) {
     let pin = desk::pin_of(&id);
     let place = if pin.is_some() { w!("Remove from taskbar") } else { w!("Add to taskbar") };
-    match menu(hwnd, &[(1, w!("Open")), (2, place)]) {
+    // Store apps can't be run as administrator or shown in a folder. For the rest the
+    // shortcut is better when there is one, it keeps the app's settings
+    let own = |p: &String| !p.is_empty() && !p.contains("\\windowsapps\\");
+    let found = pins::identify(&id);
+    let program = found.as_ref().map(|p| p.exe.clone()).filter(own);
+    let admin = found
+        .map(|p| p.target)
+        .filter(|t| !t.starts_with("shell:"))
+        .or(program.clone())
+        .filter(own);
+    let mut items = vec![(1, w!("Open"))];
+    if admin.is_some() {
+        items.push((3, w!("Run as administrator")));
+    }
+    if program.is_some() {
+        items.push((4, w!("Open file location")));
+    }
+    items.extend([(0, PCWSTR::null()), (2, place)]);
+    match menu(hwnd, &items) {
         1 => run(Some(Action::Launch(id))),
+        3 => {
+            hide();
+            apps::open_as_admin(&admin.unwrap_or_default());
+        }
+        4 => {
+            hide();
+            downloads::show_in_folder(&program.unwrap_or_default());
+        }
         2 => pins::change(match pin {
             Some(key) => pins::Change::Remove(key),
             None => pins::Change::Add(id),
@@ -1105,6 +1131,7 @@ fn main() -> Result<()> {
         popup::start(instance)?;
         calendar::start(instance)?;
         widgets::start(instance)?;
+        fx::start();
         guide::start(instance)?;
         firefox::register();
         ask::start(instance)?;
