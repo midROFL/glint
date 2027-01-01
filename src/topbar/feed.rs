@@ -266,7 +266,8 @@ pub fn snapshot(prev: &Snap, cache: &mut Cache) -> Snap {
     let place = |w: &Win| prev.wins.iter().position(|p| p.key == w.key).unwrap_or(usize::MAX);
     found.sort_by_key(place);
     let fg = unsafe { GetForegroundWindow() };
-    let fullscreen = is_fullscreen(fg) || front.is_some_and(is_fullscreen);
+    // with the launcher open over a game you probably want the bars too
+    let fullscreen = is_fullscreen(fg) || !is_ours(fg) && front.is_some_and(is_fullscreen);
     Snap { wins: found, active: fg.0 as isize, fullscreen }
 }
 
