@@ -8,14 +8,14 @@ use crate::render::*;
 use crate::settings::{
     self, Cmd, ACCEL, AUTOSTART, AWAKE, BLUETOOTH, BLUR, BRIGHTNESS, CLIPS, CLOCK, DARK, DESKTOPS,
     EXTENSIONS, FLIES, FROZEN, GAME, GLASS, HIDDEN, HOGS, METAL, METERS, MIC, MONO, MUSIC, NEON,
-    NET, POPUP, QUIT, ROUND, SCALE, SECOND, SHELF, SHINE, SNAP, SNOW, SWITCHER, TICK, TINT,
+    NET, POPUP, QUIT, ROUND, SCALE, SECOND, SHELF, SHINE, SNAP, SNOW, SWITCHER, TICK, TINT, TITLES,
     UPDATES, VOLUME, WALL, WASH, WEATHER, WIFI,
 };
 use crate::thumbs::{self, Thumbs};
 use crate::tray::{self, TrayIcon};
 use crate::{anim, apps, blit, capture, color, config, desktops, menu, recent, shelf, sound};
 use crate::{calendar, second, widgets, zoom};
-use crate::{theme, winbar};
+use crate::{theme, titles, to_front, winbar};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -392,8 +392,8 @@ pub fn flips(page: Page) -> &'static [usize] {
         Page::Bar => &[SECOND, SHELF, DESKTOPS, POPUP, METERS, NET],
         Page::Desktop => &[WALL, MONO, CLOCK, WEATHER, MUSIC, SNOW, FLIES],
         Page::Options => &[
-            AUTOSTART, UPDATES, SWITCHER, SNAP, CLIPS, TINT, HOGS, FROZEN, QUIT, DARK, ACCEL,
-            EXTENSIONS, HIDDEN,
+            AUTOSTART, UPDATES, SWITCHER, SNAP, CLIPS, TINT, TITLES, HOGS, FROZEN, QUIT, DARK,
+            ACCEL, EXTENSIONS, HIDDEN,
         ],
         _ => &[],
     }
@@ -407,7 +407,7 @@ pub fn groups(page: Page) -> &'static [(&'static str, usize)] {
         Page::Look => &[("Style", 2), ("Menu", 2), ("More", 3)],
         Page::Bar => &[("Taskbar", 4), ("Top bar", 2)],
         Page::Desktop => &[("Color", 2), ("Widgets", 3), ("Effects", 2)],
-        Page::Options => &[("Startup", 2), ("Extras", 4), ("When it lags", 3), ("Windows", 4)],
+        Page::Options => &[("Startup", 2), ("Extras", 5), ("When it lags", 3), ("Windows", 4)],
         _ => &[],
     }
 }
@@ -2503,6 +2503,10 @@ impl Desk {
                     self.draw_bar();
                     return None;
                 }
+                if i == TITLES {
+                    titles::set(on);
+                    return None;
+                }
                 if i == SNOW || i == FLIES {
                     [&config::SNOW, &config::FIREFLIES][i - SNOW].set(on);
                     return None;
@@ -3026,7 +3030,7 @@ pub fn run(act: Option<Act>) {
             if IsIconic(h).as_bool() {
                 let _ = ShowWindowAsync(h, SW_RESTORE);
             }
-            let _ = SetForegroundWindow(h);
+            to_front(h);
         },
         Some(Act::Close(h)) => unsafe {
             let _ = PostMessageW(Some(HWND(h as *mut _)), WM_CLOSE, WPARAM(0), LPARAM(0));
@@ -3755,10 +3759,6 @@ mod tests {
     #[test]
     fn every_setting_is_on_one_page() {
         for i in 0..max_toggles {
-            // the menu picker on Look took over this one
-            if i == settings::START {
-                continue;
-            }
             assert_eq!(forms.iter().filter(|&&p| flips(p).contains(&i)).count(), 1);
         }
         for i in 0..max_sliders {

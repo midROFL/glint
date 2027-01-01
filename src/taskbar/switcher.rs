@@ -18,7 +18,7 @@ pub const WM_DONE: u32 = WM_APP + 2;
 pub const WM_CANCEL: u32 = WM_APP + 3;
 const cls: PCWSTR = w!("GlintSwitcher");
 // a quick tap switches without showing anything
-const patience: u32 = 120;
+const patience: u32 = 50;
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
 
 struct Switcher {
@@ -99,6 +99,8 @@ impl Switcher {
             self.at =
                 POINT { x: (work.left + work.right - w) / 2, y: (work.top + work.bottom - h) / 2 };
             unsafe { SetTimer(Some(self.hwnd), 1, patience, None) };
+            // slow, so get it done while waiting anyway
+            self.back = capture(self.at, w, h);
             let front = unsafe { GetForegroundWindow() }.0 as isize;
             // with nothing in front, the first one is where to go
             let Some(first) = self.wins.first() else { return };
@@ -121,8 +123,6 @@ impl Switcher {
             return;
         }
         let mut t = Thumbs::new(String::new(), self.wins.clone(), self.room(), None);
-        let (w, h) = self.pixels(t.size());
-        self.back = capture(self.at, w, h);
         t.start(self.hwnd);
         self.thumbs = Some(t);
         self.draw();

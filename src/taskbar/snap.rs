@@ -4,7 +4,7 @@
 use crate::config;
 use crate::desk;
 use crate::render::{Rc, Renderer, Surface};
-use crate::{blit, sound};
+use crate::{blit, sound, titles};
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use windows::core::*;
@@ -16,6 +16,9 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 pub const WM_LAYOUT: u32 = WM_APP + 1;
 pub const WM_STEP: u32 = WM_APP + 2;
+// for Alt+drag, since Windows doesn't know that's a drag
+pub const WM_GRAB: u32 = WM_APP + 3;
+pub const WM_DROP: u32 = WM_APP + 4;
 const cls: PCWSTR = w!("GlintSnap");
 
 static DRAGGING: AtomicBool = AtomicBool::new(false);
@@ -113,7 +116,7 @@ fn cursor() -> POINT {
 
 fn can_resize(h: HWND) -> bool {
     let style = unsafe { GetWindowLongPtrW(h, GWL_STYLE) } as u32;
-    style & WS_THICKFRAME.0 != 0
+    style & WS_THICKFRAME.0 != 0 || titles::sizable(h)
 }
 
 // whether the mouse has it by an edge
@@ -127,7 +130,7 @@ fn resizing(h: HWND, p: POINT) -> bool {
     (HTLEFT..=HTBOTTOMRIGHT).contains(&(r as u32))
 }
 
-fn visible_rect(h: HWND) -> Option<RECT> {
+pub fn visible_rect(h: HWND) -> Option<RECT> {
     let mut r = RECT::default();
     unsafe {
         DwmGetWindowAttribute(
@@ -287,6 +290,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_STEP => {
             if let Some((h, to)) = with(|s| s.step(wp.0 == 1)).flatten() {
+                place(h, &to);
+            }
+        }
+        WM_GRAB => {
+            with(|s| s.start(HWND(wp.0 as *mut _)));
+        }
+        WM_DROP => {
+            if let Some((h, to)) = with(Snap::drop).flatten() {
                 place(h, &to);
             }
         }

@@ -15,7 +15,7 @@ mod topbar;
 use launcher::{apps, calc, clips, commands, emoji, files, recent, search, thumbs, web};
 use setup::{autostart, color, config, install, settings, theme, updates, zoom};
 use system::{ask, firefox, guide, hogs, hook, leave, mixer, sound};
-use taskbar::{desk, desktops, pins, second, shelf, snap, switcher, tray, winbar};
+use taskbar::{desk, desktops, pins, second, shelf, snap, switcher, titles, tray, winbar};
 use topbar::{calendar, downloads, feed, fx, links, media, popup, weather, widgets};
 
 use apps::AppEntry;
@@ -589,12 +589,9 @@ fn show(clips: bool) {
 fn to_front(hwnd: HWND) {
     unsafe {
         if !SetForegroundWindow(hwnd).as_bool() || GetForegroundWindow() != hwnd {
-            // Windows can refuse focus; briefly share input with the current window.
-            let other = GetWindowThreadProcessId(GetForegroundWindow(), None);
-            let me = GetCurrentThreadId();
-            let _ = AttachThreadInput(me, other, true);
+            // Windows only allows this for whoever got the last key press, so press one
+            hook::mask();
             let _ = SetForegroundWindow(hwnd);
-            let _ = AttachThreadInput(me, other, false);
         }
     }
 }
@@ -675,21 +672,11 @@ fn run(action: Option<Action>) {
         }
         Action::Launch(id) => {
             hide();
-            if apps::launch(&id) {
-                with(|a| {
-                    *a.usage.entry(id).or_insert(0) += 1;
-                    apps::save_usage(&a.usage);
-                });
-            } else {
-                unsafe {
-                    MessageBoxW(
-                        None,
-                        w!("Windows could not open that app."),
-                        w!("Glint"),
-                        MB_ICONWARNING,
-                    )
-                };
-            }
+            apps::launch(&id);
+            with(|a| {
+                *a.usage.entry(id).or_insert(0) += 1;
+                apps::save_usage(&a.usage);
+            });
         }
     }
 }
@@ -910,6 +897,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             hook::remove();
             second::stop();
             desk::stop();
+            titles::stop();
             let d = NOTIFYICONDATAW {
                 cbSize: size_of::<NOTIFYICONDATAW>() as u32,
                 hWnd: hwnd,
@@ -1132,6 +1120,7 @@ fn main() -> Result<()> {
         calendar::start(instance)?;
         widgets::start(instance)?;
         fx::start();
+        titles::start();
         guide::start(instance)?;
         firefox::register();
         ask::start(instance)?;

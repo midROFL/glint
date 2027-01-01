@@ -2125,7 +2125,7 @@ impl Renderer {
                     r.text("\u{E8BB}", &r.tiny, x, 0xFFFFFF, 0.9)?;
                 }
                 let p = thumbs::picture(i, t.wide);
-                if win.minimized {
+                if !t.has_picture(i) {
                     r.fill_grad(p, 5.0, &[(0.0, 0x000000, 0.30), (1.0, 0x000000, 0.18)])?;
                     let n = 40.0;
                     let at = rc((p.left + p.right - n) / 2.0, (p.top + p.bottom - n) / 2.0, n, n);

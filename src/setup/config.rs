@@ -159,6 +159,7 @@ pub static MUSIC: Flag = Flag::new("widget-music", false);
 pub static SNOW: Flag = Flag::new("snow", false);
 pub static FIREFLIES: Flag = Flag::new("fireflies", false);
 pub static START: Flag = Flag::new("start-menu", false);
+pub static TITLES: Flag = Flag::new("hide-titles", false);
 pub static UPDATES: Flag = Flag::new("updates", true);
 pub static METERS: Flag = Flag::new("meters", true);
 pub static WALL: Flag = Flag::new("wallpaper-color", true);

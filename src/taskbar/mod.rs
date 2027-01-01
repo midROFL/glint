@@ -5,5 +5,6 @@ pub mod second;
 pub mod shelf;
 pub mod snap;
 pub mod switcher;
+pub mod titles;
 pub mod tray;
 pub mod winbar;

@@ -11,7 +11,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 pub const WM_TOGGLE: u32 = WM_APP + 1;
 pub const WM_CLIPS: u32 = WM_APP + 7;
-const magic: usize = 0x474C_4E54;
+pub const magic: usize = 0x474C_4E54;
 const lwin: u32 = 0x5B;
 const rwin: u32 = 0x5C;
 // an unused key, pressing it while Win is down keeps Start closed
@@ -60,7 +60,7 @@ pub fn stop_switching() {
 }
 
 // without this, letting go of Alt would open the menu of the window in use
-fn mask() {
+pub fn mask() {
     let seq = [key(mask_key, false), key(mask_key, true)];
     unsafe { SendInput(&seq, size_of::<INPUT>() as i32) };
 }

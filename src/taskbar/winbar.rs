@@ -2,12 +2,43 @@
 // This only hides the window; no Windows setting is changed, so restarting
 // Explorer also brings it back. A helper process restores it if Glint is killed.
 
-use crate::{color, config};
+use crate::{color, config, titles};
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::Shell::{SHAppBarMessage, ABM_GETSTATE, ABS_AUTOHIDE, APPBARDATA};
 use windows::Win32::UI::WindowsAndMessaging::*;
+
+// Goes on the taskbars Glint hides. If Glint dies before putting them back, the next one sees
+// this and knows it wasn't some other taskbar app
+const mark: PCWSTR = w!("GlintHid");
+
+fn marked(h: HWND) -> bool {
+    unsafe { !GetPropW(h, mark).is_invalid() }
+}
+
+fn put_away(h: HWND) {
+    unsafe {
+        if IsWindowVisible(h).as_bool() {
+            let _ = SetPropW(h, mark, Some(HANDLE(h.0)));
+            let _ = ShowWindowAsync(h, SW_HIDE);
+        }
+    }
+}
+
+fn bring_back(h: HWND) {
+    unsafe {
+        let _ = RemovePropW(h, mark);
+        let _ = ShowWindowAsync(h, SW_SHOWNA);
+    }
+}
+
+// Explorer brings its taskbar back whenever an app wants attention, so hide it again
+pub fn showed(h: HWND) {
+    if marked(h) {
+        put_away(h);
+    }
+}
 
 fn owned_by_explorer(h: HWND) -> bool {
     let mut pid = 0;
@@ -43,7 +74,7 @@ pub fn other_shell() -> bool {
 
 // false when another program has already hidden Explorer's taskbar
 pub fn available() -> bool {
-    tray().is_some_and(|t| unsafe { IsWindowVisible(t).as_bool() })
+    tray().is_some_and(|t| marked(t) || unsafe { IsWindowVisible(t).as_bool() })
 }
 
 pub fn rect() -> Option<RECT> {
@@ -75,21 +106,11 @@ pub fn other_rect(mon: &RECT) -> Option<RECT> {
 }
 
 pub fn hide_others() {
-    for h in others() {
-        unsafe {
-            if IsWindowVisible(h).as_bool() {
-                let _ = ShowWindowAsync(h, SW_HIDE);
-            }
-        }
-    }
+    others().into_iter().for_each(put_away);
 }
 
 pub fn restore_others() {
-    for h in others() {
-        unsafe {
-            let _ = ShowWindowAsync(h, SW_SHOWNA);
-        }
-    }
+    others().into_iter().for_each(bring_back);
 }
 
 // whether Windows is set to auto-hide its taskbar, so it keeps no space of its own
@@ -99,21 +120,11 @@ pub fn auto_hides() -> bool {
 }
 
 pub fn hide() {
-    if let Some(t) = tray() {
-        unsafe {
-            if IsWindowVisible(t).as_bool() {
-                let _ = ShowWindowAsync(t, SW_HIDE);
-            }
-        }
-    }
+    tray().into_iter().for_each(put_away);
 }
 
 pub fn restore() {
-    if let Some(t) = tray() {
-        unsafe {
-            let _ = ShowWindowAsync(t, SW_SHOWNA);
-        }
-    }
+    tray().into_iter().for_each(bring_back);
 }
 
 // starts a helper that outlives us and restores the taskbar when we exit
@@ -137,6 +148,7 @@ pub fn wait_and_restore(pid: u32) {
     if config::TINT.get() {
         color::clear_bars();
     }
+    titles::restore(Some(pid));
     restore_others();
     restore();
 }

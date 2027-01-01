@@ -4,7 +4,7 @@
 // shows up anyway it gets hidden and this one shows instead.
 
 use crate::render::{pad, Backdrop, Renderer, Surface};
-use crate::{anim, blit, capture, config, desk, links, settings};
+use crate::{anim, blit, capture, config, desk, links, settings, winbar};
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -252,7 +252,11 @@ unsafe extern "system" fn on_show(
     _: u32,
     _: u32,
 ) {
-    if object == OBJID_WINDOW.0 && config::POPUP.get() && is_windows_popup(h) {
+    if object != OBJID_WINDOW.0 {
+        return;
+    }
+    winbar::showed(h);
+    if config::POPUP.get() && is_windows_popup(h) {
         let _ = ShowWindow(h, SW_HIDE);
         press(Key::Shown);
     }

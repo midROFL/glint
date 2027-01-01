@@ -73,7 +73,7 @@ pub const CLOCK: usize = 15;
 pub const WEATHER: usize = 16;
 pub const MUSIC: usize = 17;
 pub const MONO: usize = 18;
-pub const START: usize = 19;
+pub const TITLES: usize = 19;
 pub const WALL: usize = 20;
 pub const UPDATES: usize = 21;
 pub const AWAKE: usize = 22;
@@ -107,7 +107,7 @@ pub const toggle_look: [(&str, &str); max_toggles] = [
     ("\u{E753}", "Weather"),
     ("\u{E8D6}", "Music"),
     ("\u{E790}", "Icon tint"),
-    ("\u{E8A9}", "Start menu"),
+    ("\u{E9A6}", "Hide title bars"),
     ("\u{E771}", "From wallpaper"),
     ("\u{E895}", "Auto-update"),
     ("\u{EC32}", "Keep awake"),
@@ -361,7 +361,7 @@ fn read() -> State {
     s.toggles[WEATHER] = Some(config::WEATHER.get());
     s.toggles[MUSIC] = Some(config::MUSIC.get());
     s.toggles[MONO] = Some(theme::tint_amount() > 0.0);
-    s.toggles[START] = Some(config::START.get());
+    s.toggles[TITLES] = Some(config::TITLES.get());
     s.toggles[WALL] = Some(config::WALL.get());
     s.toggles[UPDATES] = Some(config::UPDATES.get());
     s.toggles[AWAKE] = Some(AWAKE_ON.load(Ordering::Relaxed));

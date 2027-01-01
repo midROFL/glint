@@ -1,11 +1,17 @@
+use crate::{feed, hook, to_front};
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::time::Duration;
 use windows::core::*;
-use windows::Win32::Foundation::SIZE;
+use windows::Win32::Foundation::{HWND, SIZE};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::*;
+use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Shell::*;
-use windows::Win32::UI::WindowsAndMessaging::{GetIconInfo, HICON, ICONINFO, SW_SHOWNORMAL};
+use windows::Win32::UI::WindowsAndMessaging::{
+    AllowSetForegroundWindow, GetForegroundWindow, GetIconInfo, ASFW_ANY, HICON, ICONINFO,
+    SW_SHOWNORMAL,
+};
 
 #[derive(Clone, PartialEq)]
 pub struct Icon {
@@ -147,26 +153,83 @@ pub fn from_hicon(h: HICON) -> Option<Icon> {
     }
 }
 
-pub fn open(target: &str) -> bool {
-    let file = HSTRING::from(target);
-    let r = unsafe { ShellExecuteW(None, w!("open"), &file, None, None, SW_SHOWNORMAL) };
-    r.0 as isize > 32
+// Lets Explorer start it, same as opening it from the desktop. Otherwise every app would sit
+// under Glint in Task Manager
+fn ask_explorer(file: &str, args: &str, verb: &str) -> Result<()> {
+    unsafe {
+        let all: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_LOCAL_SERVER)?;
+        let (none, mut h) = (VARIANT::default(), 0);
+        let place = VARIANT::from(CSIDL_DESKTOP as i32);
+        let desktop = all.FindWindowSW(&place, &none, SWC_DESKTOP, &mut h, SWFO_NEEDDISPATCH)?;
+        let browser: IShellBrowser =
+            desktop.cast::<IServiceProvider>()?.QueryService(&SID_STopLevelBrowser)?;
+        let view: IDispatch = browser.QueryActiveShellView()?.GetItemObject(SVGIO_BACKGROUND)?;
+        let shell: IShellDispatch2 = view.cast::<IShellFolderViewDual>()?.Application()?.cast()?;
+        // without this the new window can open behind the others, and Windows only listens to
+        // whoever got the last key press, so press one
+        hook::mask();
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+        shell.ShellExecute(
+            &BSTR::from(file),
+            &VARIANT::from(args),
+            &none,
+            &VARIANT::from(verb),
+            &VARIANT::from(SW_SHOWNORMAL.0),
+        )
+    }
 }
 
-pub fn open_with(exe: &str, path: &str) -> bool {
-    let (exe, path) = (HSTRING::from(exe), HSTRING::from(format!("\"{path}\"")));
-    let r = unsafe { ShellExecuteW(None, w!("open"), &exe, &path, None, SW_SHOWNORMAL) };
-    r.0 as isize > 32
+// Console windows love to open behind everything else anyway. So wait for the new window and
+// pull it up, unless you've gone to another one by then
+fn bring_up(before: &[HWND], mut front: HWND) {
+    for _ in 0..80 {
+        std::thread::sleep(Duration::from_millis(50));
+        let now = unsafe { GetForegroundWindow() };
+        // the launcher just closed, so the window under it getting the keyboard back isn't you
+        if front.is_invalid() || feed::is_ours(front) {
+            front = now;
+        } else if now != front && !now.is_invalid() {
+            return;
+        }
+        let new = |h: &HWND| !before.contains(h) && feed::is_app(*h);
+        if let Some(h) = feed::all_windows().into_iter().find(new) {
+            // can take a few tries. Once it works, the check above ends this
+            to_front(h);
+        }
+    }
 }
 
-pub fn open_as_admin(target: &str) -> bool {
-    let file = HSTRING::from(target);
-    let r = unsafe { ShellExecuteW(None, w!("runas"), &file, None, None, SW_SHOWNORMAL) };
-    r.0 as isize > 32
+// On its own thread, since if it can't be opened this sits there until you close the error
+pub fn run(file: &str, args: &str, verb: &str) {
+    let (file, args, verb) = (file.to_string(), args.to_string(), verb.to_string());
+    std::thread::spawn(move || unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let (before, front) = (feed::all_windows(), GetForegroundWindow());
+        if ask_explorer(&file, &args, &verb).is_err() {
+            // Explorer isn't running
+            let (file, args, verb) =
+                (HSTRING::from(file), HSTRING::from(args), HSTRING::from(verb));
+            ShellExecuteW(None, &verb, &file, &args, None, SW_SHOWNORMAL);
+        }
+        bring_up(&before, front);
+        CoUninitialize();
+    });
 }
 
-pub fn launch(id: &str) -> bool {
-    open(&format!("shell:AppsFolder\\{id}"))
+pub fn open(target: &str) {
+    run(target, "", "open");
+}
+
+pub fn open_with(exe: &str, path: &str) {
+    run(exe, &format!("\"{path}\""), "open");
+}
+
+pub fn open_as_admin(target: &str) {
+    run(target, "", "runas");
+}
+
+pub fn launch(id: &str) {
+    open(&format!("shell:AppsFolder\\{id}"));
 }
 
 // ---- launch counts ----

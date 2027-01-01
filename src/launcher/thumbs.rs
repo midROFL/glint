@@ -73,14 +73,15 @@ impl Thumbs {
 
     pub fn start(&mut self, on: HWND) {
         for w in &self.wins {
-            // minimized windows have nothing to show
-            let t = if w.minimized {
-                None
-            } else {
-                unsafe { DwmRegisterThumbnail(on, HWND(w.hwnd as *mut _)).ok() }
-            };
-            self.live.push(t);
+            self.live.push(unsafe { DwmRegisterThumbnail(on, HWND(w.hwnd as *mut _)).ok() });
         }
+    }
+
+    // Windows usually remembers what a minimized window looked like, but not always
+    pub fn has_picture(&self, i: usize) -> bool {
+        let size = self.live.get(i).copied().flatten();
+        size.and_then(|t| unsafe { DwmQueryThumbnailSourceSize(t).ok() })
+            .is_some_and(|s| s.cx > 0 && s.cy > 0)
     }
 
     pub fn place(&self, scale: f32, alpha: u8) {

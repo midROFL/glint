@@ -104,6 +104,18 @@ pub fn all_windows() -> Vec<HWND> {
     v
 }
 
+pub fn is_ours(h: HWND) -> bool {
+    let mut pid = 0;
+    unsafe {
+        GetWindowThreadProcessId(h, Some(&mut pid));
+        pid == GetCurrentProcessId()
+    }
+}
+
+pub fn is_app(h: HWND) -> bool {
+    belongs_on_bar(h).is_some()
+}
+
 // the same rules Alt+Tab uses, roughly
 fn belongs_on_bar(h: HWND) -> Option<(u32, String)> {
     unsafe {

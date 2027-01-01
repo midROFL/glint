@@ -1,12 +1,11 @@
 // Firefox downloads. The add-on sends the list through the copy of Glint Firefox starts,
 // and that copy picks up what to pause or cancel from here
 
+use crate::apps;
 use std::path::Path;
 use std::sync::Mutex;
 use windows::core::*;
 use windows::Data::Json::JsonObject;
-use windows::Win32::UI::Shell::ShellExecuteW;
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum State {
@@ -131,10 +130,7 @@ pub fn order_text(v: isize) -> Option<String> {
 }
 
 pub fn show_in_folder(path: &str) {
-    let args = HSTRING::from(format!("/select,\"{path}\""));
-    unsafe {
-        ShellExecuteW(None, w!("open"), w!("explorer.exe"), &args, None, SW_SHOWNORMAL);
-    }
+    apps::run("explorer.exe", &format!("/select,\"{path}\""), "open");
 }
 
 #[cfg(test)]
